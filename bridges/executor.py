@@ -21,11 +21,16 @@ from bridges.core import Job
 logger = logging_config.get(__name__)
 
 _GPU_POOL: queue.Queue = queue.Queue()
-for _idx in [g for g in os.environ.get("BRIDGES_GPUS", "").split(",") if g.strip()]:
-    _GPU_POOL.put(_idx.strip())
+for _idx in os.environ.get("BRIDGES_GPUS", "").split(","):
+    if _idx.strip():
+        _GPU_POOL.put(_idx.strip())
 
 # Shared across all jobs so model weights are downloaded once, not per image.
 WEIGHTS_VOLUME = "bridges-weights"
+
+# How much of an error to keep in run.json. The tail, since that is where a
+# traceback says what actually went wrong.
+_MAX_ERROR_CHARS = 4000
 
 
 def _ensure_weights_volume() -> None:
@@ -37,7 +42,7 @@ def _ensure_weights_volume() -> None:
 
 
 def _docker_command(job: Job, run_id: str, gpu_index: str | None) -> list:
-    d = store.run_dir(run_id).resolve()
+    io_dir = store.run_dir(run_id).resolve()
 
     # Two separate questions, deliberately answered separately. What to mount is
     # "everything the job needs to see"; what goes on PYTHONPATH is "where the
@@ -73,7 +78,7 @@ def _docker_command(job: Job, run_id: str, gpu_index: str | None) -> list:
         "docker", "run", "--rm",
         "--name", f"bridges-{run_id}",
         "-v", f"{app}:/app:ro",
-        "-v", f"{d}:/io",
+        "-v", f"{io_dir}:/io",
         "-v", f"{WEIGHTS_VOLUME}:/weights",
         # Without this, Python block-buffers stdout when it is a pipe rather
         # than a TTY, so a long job's output arrives only when it exits.
@@ -89,6 +94,29 @@ def _docker_command(job: Job, run_id: str, gpu_index: str | None) -> list:
         cmd += ["--gpus", f"device={gpu_index}"]
     cmd += [job.image.tag, "python", "-m", "bridges.runner", job.ref]
     return cmd
+
+
+def _run_container(cmd: list, run_id: str, timeout: int, log) -> int:
+    """Run a container to completion, relaying its output line by line.
+
+    Killed by name once ``timeout`` seconds pass; returns the exit code.
+    """
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+
+    def _kill_on_timeout():
+        subprocess.run(["docker", "kill", f"bridges-{run_id}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    timer = threading.Timer(timeout, _kill_on_timeout)
+    timer.start()
+    try:
+        for line in proc.stdout:
+            log(line.rstrip("\n"))
+        return proc.wait()
+    finally:
+        timer.cancel()
 
 
 def _execute(job: Job, run_id: str, echo: bool = False) -> None:
@@ -120,28 +148,10 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
 
         cmd = _docker_command(job, run_id, gpu_index)
         event(f"$ {' '.join(cmd)}")
+        code = _run_container(cmd, run_id, job.timeout, log)
 
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-        )
-
-        def _kill_on_timeout():
-            subprocess.run(["docker", "kill", f"bridges-{run_id}"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        timer = threading.Timer(job.timeout, _kill_on_timeout)
-        timer.start()
-        try:
-            for line in proc.stdout:
-                log(line.rstrip("\n"))
-            code = proc.wait()
-        finally:
-            timer.cancel()
-
-        error = None
         err_file = store.run_dir(run_id) / "error.txt"
-        if err_file.exists():
-            error = err_file.read_text()[-4000:]
+        error = err_file.read_text()[-_MAX_ERROR_CHARS:] if err_file.exists() else None
 
         logger.info("run=%s finished exit=%s", run_id, code)
         store.update(
@@ -158,7 +168,7 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
         store.update(
             run_id,
             status="failed",
-            error=traceback.format_exc()[-4000:],
+            error=traceback.format_exc()[-_MAX_ERROR_CHARS:],
             finished_at=time.time(),
         )
     finally:

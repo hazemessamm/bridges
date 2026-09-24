@@ -215,8 +215,9 @@ def stage(job: Job, values: dict) -> tuple:
             dest.mkdir(parents=True, exist_ok=True)
             staged = []
             for src in sources[name]:
-                shutil.copy2(src, dest / src.name)
-                staged.append(str((dest / src.name).relative_to(run_root)))
+                target = dest / src.name
+                shutil.copy2(src, target)
+                staged.append(str(target.relative_to(run_root)))
             arguments[name] = staged[0] if kind == "file" else staged
         else:
             arguments[name] = value

@@ -154,14 +154,15 @@ def cmd_run(args, extra: list) -> None:
     executor.run_sync(job, arguments, run_id=run_id, echo=True)
 
     record = store.get(run_id)
-    result_path = store.run_dir(run_id) / "result.json"
+    run_dir = store.run_dir(run_id)
+    result_path = run_dir / "result.json"
     if result_path.exists():
         print("\n[bridges] result:")
         print(result_path.read_text())
 
     written = store.artifacts(run_id)
     for artifact in written:
-        path = store.run_dir(run_id) / "outputs" / artifact["name"]
+        path = run_dir / "outputs" / artifact["name"]
         print(f"[bridges] output: {path} ({artifact['size']} bytes)")
     if not written:
         print("[bridges] no output files were written")
@@ -190,26 +191,32 @@ def main() -> None:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    for name, help_text in [
-        ("show", "show a job's image and inputs"),
-        ("build", "build a job's image without running it"),
-        ("dockerfile", "print the Dockerfile a job's image generates"),
+    for name, handler, help_text in [
+        ("show", cmd_show, "show a job's image and inputs"),
+        ("build", cmd_build, "build a job's image without running it"),
+        ("dockerfile", cmd_dockerfile, "print the Dockerfile a job's image generates"),
     ]:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("ref", help="module:function")
+        p.set_defaults(handler=handler)
 
+    # No handler: run is the one command that also takes the job's own flags,
+    # so it is dispatched by name below.
     p_run = sub.add_parser("run", help="run a job")
     p_run.add_argument("ref", help="module:function")
 
     p_logs = sub.add_parser("logs", help="print a run's log")
     p_logs.add_argument("run_id")
+    p_logs.set_defaults(handler=cmd_logs)
 
     p_prov = sub.add_parser("provenance", help="what a past run ran in")
     p_prov.add_argument("run_id")
     p_prov.add_argument("--json", action="store_true", help="raw record")
+    p_prov.set_defaults(handler=cmd_provenance)
 
     p_runs = sub.add_parser("runs", help="list recent runs")
     p_runs.add_argument("-n", "--limit", type=int, default=20)
+    p_runs.set_defaults(handler=cmd_runs)
 
     args, extra = parser.parse_known_args()
 
@@ -222,9 +229,7 @@ def main() -> None:
     elif extra:
         sys.exit(f"unexpected arguments: {' '.join(extra)}")
     else:
-        {"show": cmd_show, "build": cmd_build, "dockerfile": cmd_dockerfile,
-         "logs": cmd_logs, "runs": cmd_runs,
-         "provenance": cmd_provenance}[args.command](args)
+        args.handler(args)
 
 
 if __name__ == "__main__":

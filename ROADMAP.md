@@ -165,7 +165,7 @@ it were public API.
 It also fails badly. A typo produces a raw traceback rather than a message:
 
 ```
-$ bridges run jobs.fasta_stats:fasta_stats --fasta in.fa --min-length abc
+$ bridges run examples.fasta_stats:fasta_stats --fasta in.fa --min-length abc
 ValueError: invalid literal for int() with base 10: 'abc'
 ```
 
@@ -199,10 +199,9 @@ capability is there and unused.
 
 # 3. When you actually hit them
 
-- **Secrets.** Jobs calling external APIs have nowhere to get credentials.
-  `jobs/inverse_folding.py` already hits the ESM Atlas API. Needs injection at
-  container start and, crucially, keeping them out of the logged `docker run`
-  line.
+- **Secrets.** A job that calls an external API has nowhere to get credentials
+  from. Needs injection at container start and, crucially, keeping them out of
+  the logged `docker run` line.
 - **Progress callback.** `.remote()` is silent until it returns;
   `call(echo=True)` prints to stdout. A server wants neither — it wants a
   callback per line to relay over a websocket.
@@ -240,6 +239,34 @@ capability is there and unused.
 - **Local dry-run** that skips Docker entirely, for testing a job body. Partly
   there already: calling `fn()` runs locally if `BRIDGES_IO` points somewhere
   writable.
+- **Remote run storage — S3, GCS, or anything with an fsspec backend.** Runs
+  live in a local directory. That breaks the moment the machine that writes a
+  run and the machine that reads it are different ones, which is the real
+  trigger: not volume, but a second host.
+
+  The storage seam is already there. `Store` holds its root as constructor
+  state and everything reaches run state through it, so a remote backend is a
+  second `Store` rather than a change spread across the codebase.
+
+  **The blocker is not storage, it is the `/io` mount.** `_docker_command`
+  bind-mounts `store.run_dir(run_id)` into the container, and Docker cannot
+  mount an object store. So a remote backend has to execute into a local
+  scratch directory and sync afterwards — which gives up the property that
+  outputs appear on the host *as the job writes them*, with no copy-back step.
+  That property is worth knowing you are trading away.
+
+  Split by difficulty: the records (`run.json`, `provenance.json`,
+  `result.json`, `log.txt`) are write-once or append-only and move easily.
+  `inputs/` and `outputs/` are the hard half, because they are what the
+  container touches directly.
+
+  One implementation detail that does not survive: `_write` gets its atomicity
+  from `os.replace`. Object stores have no atomic rename, but a single PUT is
+  atomic, so the *guarantee* holds — just not that code.
+
+  fsspec would be the first dependency. Keep it an extra (`pip install
+  bridges[s3]`) so the local backend stays dependency-free.
+
 - **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
   bigger machine. The seam exists — `builder.py` plus `executor.py` — but there
   is no second implementation to prove it is in the right place.

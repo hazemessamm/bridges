@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
 import os
 import typing
 from dataclasses import dataclass, field, replace
@@ -78,16 +79,14 @@ class Image:
     env_vars: tuple = ()
 
     def apt_install(self, *pkgs: str) -> "Image":
-        cmd = (
+        return self.run(
             "apt-get update && apt-get install -y --no-install-recommends "
             + " ".join(pkgs)
             + " && rm -rf /var/lib/apt/lists/*"
         )
-        return replace(self, steps=self.steps + (f"RUN {cmd}",))
 
     def pip_install(self, *pkgs: str) -> "Image":
-        cmd = "pip install --no-cache-dir " + " ".join(pkgs)
-        return replace(self, steps=self.steps + (f"RUN {cmd}",))
+        return self.run("pip install --no-cache-dir " + " ".join(pkgs))
 
     def run(self, *cmds: str) -> "Image":
         return replace(self, steps=self.steps + tuple(f"RUN {c}" for c in cmds))
@@ -96,7 +95,6 @@ class Image:
         return replace(self, env_vars=self.env_vars + tuple(sorted(kwargs.items())))
 
     def dockerfile(self) -> str:
-        lines = [f"FROM {self.base}"]
         if self.platform:
             # Pinning the platform here rather than passing --platform to
             # `docker run`: an explicit --platform makes docker re-resolve the
@@ -110,6 +108,8 @@ class Image:
                 "# check=skip=FromPlatformFlagConstDisallowed",
                 f"FROM --platform={self.platform} {self.base}",
             ]
+        else:
+            lines = [f"FROM {self.base}"]
         lines += [f"ENV {k}={v}" for k, v in self.env_vars]
         lines += list(self.steps)
         # Nothing else: an Image is a dependency bundle, not a code bundle. The
@@ -151,7 +151,7 @@ def _describe(name: str, p: inspect.Parameter) -> dict:
     spec: dict = {
         "name": name,
         "required": not has_default and not optional,
-        "default": None if not has_default else p.default,
+        "default": p.default if has_default else None,
     }
 
     if ann is File:
@@ -176,8 +176,6 @@ def describe_signature(fn) -> list:
 
 def coerce(raw, kind: str):
     """Turn a string from a form field or CLI flag into the parameter's type."""
-    import json as _json
-
     if raw is None or raw == "":
         return None
     if kind == "integer":
@@ -187,7 +185,7 @@ def coerce(raw, kind: str):
     if kind == "boolean":
         return str(raw).lower() in ("1", "true", "on", "yes")
     if kind == "json":
-        return _json.loads(raw)
+        return json.loads(raw)
     return raw
 
 

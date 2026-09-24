@@ -21,7 +21,8 @@ IO = Path(os.environ.get("BRIDGES_IO", "/io"))
 def _materialize(payload: dict, params: list) -> dict:
     """Turn JSON argument values into real Python arguments.
 
-    File-typed parameters arrive as repo-relative paths and become Path objects.
+    File-typed parameters arrive as paths relative to the run directory and
+    become Path objects under /io.
     """
     kinds = {p["name"]: p["kind"] for p in params}
     kwargs = {}

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bridges"
+version = "0.1.0"
+description = "Run a decorated Python function inside a container."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Hazem Essam" }]
+keywords = ["docker", "container", "jobs", "reproducibility"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: System :: Distributed Computing",
+]
+
+# Deliberately empty. Everything bridges imports is standard library, so
+# installing it into a project pulls in nothing and cannot conflict with that
+# project's own pins. The container needs no bridges install either -- the
+# package is bind-mounted at run time.
+dependencies = []
+
+[project.scripts]
+bridges = "bridges.cli:main"
+
+[tool.setuptools]
+# Only the library. `examples` is sample code and does not belong in
+# site-packages.
+packages = ["bridges"]

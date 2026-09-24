@@ -1,0 +1,78 @@
+# Bridges
+
+A library for running a decorated Python function inside a container. Install it,
+decorate a function wherever it already lives, and run it by `module:function`
+reference. There is no job catalog, no directory convention, and no server.
+
+```bash
+bridges run mypkg.train:main --epochs 3
+```
+
+## Standing rules
+
+**Never delete a file. Move it to `legacy/`.** This applies to code that is being
+replaced as well as to files that are simply no longer wanted. If a change makes a
+block of code redundant rather than a whole file, lift that block into a new file
+under `legacy/` so it is preserved.
+
+## Invariants
+
+These are load-bearing. Breaking one produces a confusing failure, not an obvious
+one.
+
+**Heavy imports go inside the decorated function body.** The host process imports
+job modules to read their signatures and has none of those packages installed. A
+top-level `import torch` makes the module fail to load on the host. Imports inside
+the body only run in the container, where the dependency exists.
+
+**`core.py` and `runner.py` are standard library only.** Both are imported inside
+every container, from the bind mount, with no packages installed beyond what the
+image provides.
+
+**The image tag is a hash of the Dockerfile.** Editing an `Image` spec mints a new
+tag and forces a rebuild; editing job code is free, because the code is mounted at
+run time rather than copied in at build time. This is also why the generated
+Dockerfile must never `COPY` anything.
+
+**A decorated function has two front ends and one body.** `fn(...)` runs the
+body here, in this process. `fn.remote(...)` runs it in a container. Never make
+`__call__` dispatch remotely: `runner.py` executes a job by calling
+`fn(**kwargs)` inside the container, so a container would launch a container.
+
+**`core.py` must not import `api`, `executor`, `store` or `config` at module
+level.** It is imported inside every container. `fn.remote` therefore imports
+`bridges.api` lazily, and `bridges/__init__.py` exposes the host-side names
+through `__getattr__`.
+
+**What is mounted and what is on PYTHONPATH are two different questions.**
+`config.mount_root()` answers "everything the job must see" and is widened by
+`--mount`; `config.import_root()` answers "where the job's own module is
+imported from" and is never overridden. They are equal until `--mount` widens
+the first, at which point PYTHONPATH becomes a path *inside* the mount. Do not
+collapse them back into one value.
+
+**`/app` is read-only inside the container.** Scratch work goes to
+`tempfile.mkdtemp()`; anything worth keeping goes to `bridges.output_dir()`.
+
+**Return values must be JSON-serializable.** Results are written with
+`json.dumps(..., default=str)`, which stringifies exotic types rather than failing —
+so a numpy array comes back as its repr. Return plain types and write real data to
+`output_dir()`.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `bridges/core.py` | decorator, `Image` spec, signature→schema |
+| `bridges/runner.py` | container entrypoint; the only module that runs inside |
+| `bridges/builder.py` | generates the Dockerfile and builds it |
+| `bridges/executor.py` | assembles `docker run`, streams logs, enforces timeout |
+| `bridges/store.py` | run directories and their `run.json` records |
+| `bridges/config.py` | mount root derivation and paths |
+| `bridges/provenance.py` | what each run ran in, written beside it |
+| `bridges/cli.py` | the command line interface |
+| `bridges/api.py` | the Python interface: `bridges.call`, and `fn.remote` |
+
+Storage and execution are backends. `store.py` is the storage backend and
+`builder.py` + `executor.py` are the execution backend; the core is the decorator,
+the schema layer, and the `/io` contract between host and container.

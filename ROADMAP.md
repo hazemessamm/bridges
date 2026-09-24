@@ -1,0 +1,277 @@
+# Roadmap
+
+What is planned, what is deliberately not, and why.
+
+Items are ordered by signal: how much they buy, divided by how much they cost.
+Effort estimates assume the current shape and are honest guesses, not promises.
+
+## Where it stands
+
+| | |
+| --- | --- |
+| Install | `pip install -e`, zero dependencies, stdlib only |
+| Front ends | `bridges` CLI, and `fn.remote()` / `bridges.call()` from Python |
+| Execution | synchronous, one container per run, in the calling thread |
+| State | one directory per run, `run.json` inside it |
+| Images | content-addressed on the Dockerfile; no `COPY`, no build context |
+| Code delivery | bind mount, derived from the job's own module location |
+| Tests | none |
+
+Verified working end to end: CLI, the Python API, chained jobs from a script
+(`examples/pipeline.py`), an external project with sibling imports, x86
+emulation on an ARM host, and four concurrent containers driven by a FastAPI
+service using this as a dependency.
+
+---
+
+# 1. Do these first
+
+## 1.1 Look up a past run
+
+**`bridges.get_run(run_id) -> Run`** — reconstruct a `Run` from its directory.
+
+Today `bridges.call()` hands back a `Run` and there is no way to get one again.
+Writing a web service against this hit it within minutes: the server had to
+keep an in-memory dict of `Run` objects, lost on restart, so log and artifact
+endpoints stopped resolving for every run that came before. Any server
+integration hits the same wall.
+
+- [x] `bridges.get_run(run_id)` — returns None for an unknown id, like dict.get
+- [x] `bridges.recent_runs(limit)` returning `Run`s rather than raw dicts
+- [x] `bridges.configure(runs=..., mount=...)` exported
+
+Done. `Run` gained `arguments`, `exit_code`, the three timestamps and a
+`duration`, so a reconstructed Run carries the whole record; `call()` now builds
+its Run by reading the finished run back, so the two paths cannot drift apart.
+`Run.log` and `Run.outputs` read from `Run.directory` instead of the default
+store, which also fixes a latent bug where they ignored `store.use()`. Added
+`Run.output(name)`, which refuses to escape the outputs directory.
+
+The demo service dropped its in-memory dict, and its log and artifact endpoints
+now resolve runs made by earlier processes — verified against six runs left
+behind by a server that had been killed.
+
+## 1.2 Record what a run ran in
+
+A run records what was *called*, never what it ran *in*:
+
+```
+call.json : ref, arguments, params
+run.json  : id, job_ref, status, arguments, timestamps, exit_code, error
+```
+
+The image tag appears exactly once, incidentally, inside `log.txt`. The
+Dockerfile is generated in memory and never written down.
+
+That is the gap most at odds with what the tool is already good at: it hashes a
+Dockerfile to mint a tag, then keeps neither. Edit an `Image` spec and every
+earlier run becomes unreconstructable — its tag no longer resolves to anything
+you can rebuild.
+
+It matters doubly for the x86-on-ARM case, where the same code runs against two
+architectures and the question "which one produced this number" has to be
+answerable from the record rather than from memory.
+
+- [x] `provenance.json` per run: git SHA, branch, dirty flag, image tag, base,
+      resolved Dockerfile, platform, mount and import roots, gpu, timeout,
+      bridges version
+- [x] `Run.provenance`, and `bridges provenance <run_id>` (`--json` for raw)
+- [x] `bridges dockerfile <ref>` to print a job's resolved Dockerfile
+
+Done, in `bridges/provenance.py`, called from `executor.prepare_run`. Writing it
+never fails a run -- a failure is logged and the run continues.
+
+Two things the work turned up. The dirty check records *which* paths differ, not
+just that some do, so the warning can be checked rather than only believed. And
+it filters the run directory out of that check: Bridges writes runs into the
+project by default, so without the filter the first run of any job marks its own
+repository dirty. Nothing else is filtered -- `__pycache__` and friends belong in
+a project's `.gitignore`, which git has already applied by then.
+
+## 1.3 Result caching
+
+The most interesting item, because it falls out of the existing design rather
+than being bolted on. Images are already content-addressed; extend that to
+runs. Hash `(image tag, ref, arguments, input file contents)`, and if a
+succeeded run already carries that key, return it instead of starting a
+container.
+
+For iterative work — rerun a pipeline after editing one input — this turns
+minutes into nothing.
+
+Two things that decide whether it is safe:
+
+- **Opt in per job.** A job that calls an external API, reads the clock or uses
+  unseeded randomness is not a pure function of its arguments. Default off;
+  `@bridges.function(cache=True)` for jobs that are honest about it.
+- **Hashing inputs is not free.** Default to size plus mtime, with full content
+  hashing available for when that is not good enough.
+
+- [ ] Compute and store a cache key per run
+- [ ] `cache=True` on the decorator; `--no-cache` to force a real run
+- [ ] Say in the log when a result was served from cache, and from which run
+
+**Effort:** ~40 lines.
+
+---
+
+# 2. Cheap, and they prevent real damage
+
+## 2.1 Resource limits
+
+One job exhausting memory currently takes the host and every other run with it.
+Under emulation, where everything is slower and fatter, that is likelier than
+usual.
+
+- [ ] `memory=` and `cpus=` on `@bridges.function`, passed as `--memory` /
+      `--cpus` in `_docker_command`
+
+**Effort:** two decorator arguments, two strings in the command.
+
+## 2.2 Cancel a run
+
+No way to stop a run short of `docker kill` by hand. The mechanism already
+exists — container names are deterministic (`bridges-<run_id>`) and the timeout
+path already kills by name. It just is not exposed.
+
+- [ ] `bridges cancel <run_id>`
+- [ ] A `Run.cancel()` for the API path
+- [ ] Record the outcome as `cancelled`, distinct from `failed`
+
+## 2.3 Tests
+
+Not a feature, and the highest-leverage item on this page. Everything so far
+has been verified by hand.
+
+The targets that would have caught real bugs already:
+
+- [ ] `config.import_root` — module vs package, nesting depth, `src/` layouts.
+      The `__init__.py` depth adjustment was wrong on the first attempt
+- [ ] `store` round-trip, atomic replace, skipping directories without a record
+- [ ] `api.stage` — required arguments, missing files, unknown arguments, and
+      that a failure creates no run directory
+- [ ] Image tag stability, and that `platform` changes the tag
+- [ ] One integration test: submit → build → run → artifacts, against a
+      stdlib-only job
+
+## 2.4 Move `coerce` out of `core.py`
+
+`coerce` exists for one reason — argparse hands you strings — and has exactly
+one caller, `cli.py`. The Python API never uses it, because `fn.remote(n=20)`
+already gives an int. Yet it lives in `core.py`, the stdlib-only module
+imported *inside every container*, and is exported in `bridges.__all__` as if
+it were public API.
+
+It also fails badly. A typo produces a raw traceback rather than a message:
+
+```
+$ bridges run jobs.fasta_stats:fasta_stats --fasta in.fa --min-length abc
+ValueError: invalid literal for int() with base 10: 'abc'
+```
+
+And the `json` fallback is dishonest: any unrecognised annotation — `Window`,
+`Path`, `complex` — is reported as kind `json`, then arrives in the function as
+a dict. No error at decoration, no error at parse; it surfaces as an
+`AttributeError` inside the container, possibly hours later.
+
+- [ ] Move it into `cli.py`; drop it from `core.py` and from `__all__`
+- [ ] Let argparse do the converting via `type=`, so a bad value produces
+      `argument --min-length: invalid int value: 'abc'` and the right exit code
+- [ ] Make the fallback honest — rename the kind to `any`, or reject
+      unsupported annotations at decoration time
+
+Prerequisite for describing serialization honestly (section 3).
+
+## 2.5 Fan out over inputs
+
+`examples/pipeline.py` surveys files in a `for` loop, one container at a time. The
+web service demonstrated four concurrent containers running happily, so the
+capability is there and unused.
+
+- [ ] `fn.map(iterable_of_kwargs, workers=N)` over a thread pool, returning
+      results in input order
+- [ ] Decide what one failure does to the batch — collect and report, rather
+      than abort, is probably right
+
+**Effort:** ~20 lines.
+
+---
+
+# 3. When you actually hit them
+
+- **Secrets.** Jobs calling external APIs have nowhere to get credentials.
+  `jobs/inverse_folding.py` already hits the ESM Atlas API. Needs injection at
+  container start and, crucially, keeping them out of the logged `docker run`
+  line.
+- **Progress callback.** `.remote()` is silent until it returns;
+  `call(echo=True)` prints to stdout. A server wants neither — it wants a
+  callback per line to relay over a websocket.
+- **A `serializer=` parameter**, opt in per job, default `"json"`. Arguments and
+  results currently cross as JSON, so a parameter annotated with a type JSON
+  cannot carry silently arrives as a dict instead (see 2.4).
+
+  Measured before assuming cloudpickle is the answer: pickling on host Python
+  3.14 and unpickling in a 3.10 container, twelve stdlib types and a *project*
+  dataclass all round-tripped intact, method and all — plain `pickle`, no
+  cloudpickle. That works because the project is bind-mounted, so the
+  container resolves the class by reference. cloudpickle's real delta is
+  narrow: `__main__`-defined classes, lambdas, closures, notebook objects.
+
+  What it costs, all of it specific to decisions already made here:
+
+  - `call.json` stops being readable, which undercuts provenance (1.2)
+  - pickle bytes are not canonical for equal objects, which weakens a cache
+    key (1.3)
+  - the type must be importable *and* installed on both sides. The host is
+    dependency-light on purpose — a service whose job needs biopython does not
+    install biopython itself, so it could not construct one to pass
+  - cloudpickle would be the first dependency, on the host and in every image
+
+  **Do not allow functions or lambdas across.** That is code crossing by
+  serialization, which is precisely what the no-`COPY` design exists to avoid.
+
+  Worth remembering the existing answer first: `bridges.File` moves big or rich
+  data by filesystem, which beats serialising it — no memory doubling, no
+  encode cost, and the bytes land where provenance can see them.
+
+- **Retries** with backoff, for transient failures.
+- **Image garbage collection.** Content-addressed tags accumulate forever;
+  `docker image prune` is the current answer.
+- **Local dry-run** that skips Docker entirely, for testing a job body. Partly
+  there already: calling `fn()` runs locally if `BRIDGES_IO` points somewhere
+  writable.
+- **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
+  bigger machine. The seam exists — `builder.py` plus `executor.py` — but there
+  is no second implementation to prove it is in the right place.
+
+---
+
+# 4. Deliberately not
+
+- **Multi-host scheduling.** Put Ray, Nomad or Kubernetes underneath rather
+  than growing this. Do not write a scheduler.
+- **Autoscaling, scale-to-zero, cold-start work.** This is where Modal's real
+  engineering investment sits, and it is not worth matching.
+- **A built-in web UI.** An earlier version of this had one. The better answer
+  is that the consumer owns its own interface and the library stays a library —
+  a FastAPI service built on this is about 120 lines.
+- **Untrusted multi-tenancy.** Jobs run as root with the project mounted.
+  Making that safe is genuinely hard, and the honest answer is probably
+  "don't".
+
+---
+
+## Suggested order
+
+1. ~~`get_run` (1.1)~~ — done
+2. ~~Provenance (1.2)~~ — done
+3. Tests (2.3) — now the next one, and overdue
+4. `coerce` cleanup (2.4) — pairs with the tests, since argument parsing is the
+   surface with no coverage and the one with a known bad error path
+5. Resource limits and cancel (2.1, 2.2) — an afternoon, prevents real damage
+6. Caching (1.3) — once there are enough runs for it to pay off
+7. `fn.map` (2.5) — when a batch is slow enough to notice
+
+Nothing in section 3 is scheduled; each waits for a concrete need. The
+`serializer=` entry in particular should not be started before 2.4, which is
+what makes the current behaviour describable.

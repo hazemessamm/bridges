@@ -184,6 +184,7 @@ for paths that exist only on the host.
 | `BRIDGES_RUNS` | Where run directories are written. Default `./runs`. Also `--runs`. |
 | `BRIDGES_MOUNT` | Widen the mounted directory. Also `--mount`. See below. |
 | `BRIDGES_GPUS` | GPU indices to lease, e.g. `0,1`. Unset = CPU only. |
+| `BRIDGES_LOCK_DIR` | Where GPU lease lock files live. Default `/tmp/bridges-gpu-locks`. Must be shared by every process that runs jobs on the host. |
 | `BRIDGES_LOG_LEVEL` | `DEBUG`/`INFO`/… Default `WARNING`. |
 
 ## Writing a function
@@ -242,7 +243,7 @@ run 75f70be30798  pkg.job:probe
   commit     9eea7a3268de (main, dirty)
                ~ pkg/helper.py
                ~ pkg/job.py
-  gpu        A10G
+  gpus       1
   timeout    120s
 
   Dockerfile:

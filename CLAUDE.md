@@ -15,6 +15,12 @@ replaced as well as to files that are simply no longer wanted. If a change makes
 block of code redundant rather than a whole file, lift that block into a new file
 under `legacy/` so it is preserved.
 
+**Hand code over in chat; do not write it into the repo.** I am implementing
+`ROADMAP.md` myself to learn this system. When I ask for code or an
+implementation, put it in the reply, explain it, and let me type it in. Do not
+create or edit source files unless I explicitly say to write it yourself. Reading
+files, searching and running commands are still fine.
+
 ## Invariants
 
 These are load-bearing. Breaking one produces a confusing failure, not an obvious

@@ -199,7 +199,7 @@ class Job:
     name: str
     description: str
     image: Image
-    gpu: str | None
+    num_gpus: int | None
     timeout: int
     params: list
     fn: typing.Callable = field(repr=False, default=None)
@@ -209,7 +209,7 @@ class Job:
             "ref": self.ref,
             "name": self.name,
             "description": self.description,
-            "gpu": self.gpu,
+            "num_gpus": self.num_gpus,
             "timeout": self.timeout,
             "image_tag": self.image.tag,
             "params": self.params,
@@ -218,7 +218,7 @@ class Job:
 
 def function(
     image: Image,
-    gpu: str | None = None,
+    num_gpus: int | None = None,
     timeout: int = 3600,
     name: str | None = None,
     description: str | None = None,
@@ -230,6 +230,10 @@ def function(
     requests and the parameter schema together. There is no registry and
     nothing to discover.
     """
+    # Checked here, at import, rather than at lease time: a negative count
+    # never satisfies the lease's "got enough" test and would take every GPU.
+    if num_gpus is not None and num_gpus < 0:
+        raise ValueError(f"num_gpus must be 0 or more, got {num_gpus}")
 
     def decorator(fn):
         ref = f"{fn.__module__}:{fn.__qualname__}"
@@ -238,7 +242,7 @@ def function(
             name=name or fn.__name__.replace("_", " ").title(),
             description=description or (inspect.getdoc(fn) or "").strip(),
             image=image,
-            gpu=gpu,
+            num_gpus=num_gpus,
             timeout=timeout,
             params=describe_signature(fn),
             fn=fn,

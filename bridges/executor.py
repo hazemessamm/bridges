@@ -1,29 +1,34 @@
 """Run a job: build its image if needed, start a container, capture logs.
 
-A run executes in the calling thread. If it needs a GPU it leases one index
-from a pool set by BRIDGES_GPUS (e.g. "0,1"); with no GPUs configured, GPU jobs
-still run, on CPU, which is what makes this usable on a laptop.
+A run executes in the calling thread. If it needs GPUs it leases them from the
+devices listed in BRIDGES_GPUS (e.g. "0,1"), one lock file per device, so the
+lease holds across every process on the host rather than the threads of one.
+With no GPUs configured, GPU jobs still run, on CPU, which is what makes this
+usable on a laptop.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
-import queue
+import shlex
 import subprocess
 import threading
 import time
 import traceback
+from contextlib import contextmanager
+from pathlib import Path
 
 from bridges import builder, config, logging_config, provenance, store
 from bridges.core import Job
 
 logger = logging_config.get(__name__)
 
-_GPU_POOL: queue.Queue = queue.Queue()
-for _idx in os.environ.get("BRIDGES_GPUS", "").split(","):
-    if _idx.strip():
-        _GPU_POOL.put(_idx.strip())
+# Every process that may lease a GPU must see the same directory. Lock files
+# are never deleted: removing one while it is held lets another process lock a
+# fresh file at the same path, and then two runs both hold the device.
+_LOCK_DIR = Path(os.environ.get("BRIDGES_LOCK_DIR", "/tmp/bridges-gpu-locks"))
 
 # Shared across all jobs so model weights are downloaded once, not per image.
 WEIGHTS_VOLUME = "bridges-weights"
@@ -41,7 +46,7 @@ def _ensure_weights_volume() -> None:
     )
 
 
-def _docker_command(job: Job, run_id: str, gpu_index: str | None) -> list:
+def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
     io_dir = store.run_dir(run_id).resolve()
 
     # Two separate questions, deliberately answered separately. What to mount is
@@ -89,9 +94,11 @@ def _docker_command(job: Job, run_id: str, gpu_index: str | None) -> list:
         "-e", "TORCH_HOME=/weights/torch",
         "-w", "/app",
     ] + extra_mount
-    if gpu_index is not None:
-        # No shell here, so the flag must not carry shell quoting.
-        cmd += ["--gpus", f"device={gpu_index}"]
+    if gpu_ids:
+        # --gpus parses its value as CSV, so a device list must be wrapped in
+        # literal double quotes or docker splits it at the comma. The quotes
+        # are for docker's parser; there is no shell here.
+        cmd += ["--gpus", f'"device={",".join(gpu_ids)}"']
     cmd += [job.image.tag, "python", "-m", "bridges.runner", job.ref]
     return cmd
 
@@ -119,6 +126,52 @@ def _run_container(cmd: list, run_id: str, timeout: int, log) -> int:
         timer.cancel()
 
 
+@contextmanager
+def _lease_gpus(count: int | None):
+    """Hold ``count`` devices from BRIDGES_GPUS for the duration of a run.
+
+    Each device is an flock on its own lock file. The kernel drops a lock when
+    its file closes, which includes the process dying, so a crashed run
+    cannot leak a GPU. All or nothing: either every requested device is
+    locked or none is. Yields the device ids; an empty list means run on CPU,
+    which happens only when no GPU is wanted or this host has none configured.
+    """
+    devices = [d.strip() for d in os.environ.get("BRIDGES_GPUS", "").split(",") if d.strip()]
+    if not count or not devices:
+        yield []
+        return
+    if count > len(devices):
+        raise RuntimeError(
+            f"wanted {count} GPUs, this host has {len(devices)} (BRIDGES_GPUS)"
+        )
+
+    _LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    collected_gpus = []
+
+    try:
+        for dev in devices:
+            f = open(_LOCK_DIR / f"gpu-{dev}.lock", "w")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                f.close()
+                continue
+
+            collected_gpus.append((dev, f))
+            if len(collected_gpus) == count:
+                break
+
+        if len(collected_gpus) < count:
+            raise RuntimeError(
+                f"Requested {count} GPUs, only {len(collected_gpus)} free right now"
+            )
+        yield [dev for dev, _ in collected_gpus]
+
+    finally:
+        for _, f in collected_gpus:
+            f.close()  # closing the file releases its lock
+
+
 def _execute(job: Job, run_id: str, echo: bool = False) -> None:
     def log(line: str) -> None:
         """A line the user should see: run log, and stdout under the CLI."""
@@ -131,36 +184,34 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
         log(f"[bridges] {message}")
         logger.info("run=%s %s", run_id, message)
 
-    gpu_index = None
-
     try:
         store.update(run_id, status="building", started_at=time.time())
         builder.build(job.image, on_log=log)
 
-        if job.gpu and not _GPU_POOL.empty():
-            gpu_index = _GPU_POOL.get()
-            event(f"leased GPU {gpu_index}")
-        elif job.gpu:
-            event("no GPU available in pool, running on CPU")
-
         _ensure_weights_volume()
         store.update(run_id, status="running")
 
-        cmd = _docker_command(job, run_id, gpu_index)
-        event(f"$ {' '.join(cmd)}")
-        code = _run_container(cmd, run_id, job.timeout, log)
+        with _lease_gpus(job.num_gpus) as leased_gpus:
+            if job.num_gpus and not leased_gpus:
+                event("no GPUs configured (BRIDGES_GPUS), running on CPU")
 
-        err_file = store.run_dir(run_id) / "error.txt"
-        error = err_file.read_text()[-_MAX_ERROR_CHARS:] if err_file.exists() else None
+            cmd = _docker_command(job, run_id, leased_gpus)
+            # shlex.join, not ' '.join: the line has to stay copy-pasteable,
+            # and the --gpus value carries quotes a shell would otherwise eat.
+            event(f"$ {shlex.join(cmd)}")
+            code = _run_container(cmd, run_id, job.timeout, log)
 
-        logger.info("run=%s finished exit=%s", run_id, code)
-        store.update(
-            run_id,
-            status="succeeded" if code == 0 else "failed",
-            exit_code=code,
-            error=error,
-            finished_at=time.time(),
-        )
+            err_file = store.run_dir(run_id) / "error.txt"
+            error = err_file.read_text()[-_MAX_ERROR_CHARS:] if err_file.exists() else None
+
+            logger.info("run=%s finished exit=%s", run_id, code)
+            store.update(
+                run_id,
+                status="succeeded" if code == 0 else "failed",
+                exit_code=code,
+                error=error,
+                finished_at=time.time(),
+            )
     except Exception as exc:  # build failure, docker missing, ...
         # logger.exception keeps the traceback, which str(exc) throws away.
         logger.exception("run=%s failed: %s", run_id, exc)
@@ -171,9 +222,6 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
             error=traceback.format_exc()[-_MAX_ERROR_CHARS:],
             finished_at=time.time(),
         )
-    finally:
-        if gpu_index is not None:
-            _GPU_POOL.put(gpu_index)
 
 
 def prepare_run(job: Job, arguments: dict, run_id: str | None = None) -> str:

@@ -49,7 +49,7 @@ def cmd_show(args) -> None:
     print(f"  image   {job.image.tag}")
     if job.image.platform:
         print(f"  platform {job.image.platform}")
-    print(f"  gpu     {job.gpu or 'none'}")
+    print(f"  gpus    {job.num_gpus or 'none'}")
     print(f"  timeout {job.timeout}s")
     print("  inputs:")
     for p in job.params:
@@ -99,8 +99,10 @@ def cmd_provenance(args) -> None:
             print(f"               ~ {path}")
     else:
         field("commit", "not a git checkout")
-    field("gpu", record["resources"]["gpu"] or "none")
-    field("timeout", f"{record['resources']['timeout']}s")
+    resources = record["resources"]
+    # Runs recorded before the rename stored a GPU type under "gpu".
+    field("gpus", resources.get("num_gpus") or resources.get("gpu") or "none")
+    field("timeout", f"{resources['timeout']}s")
     print("\n  Dockerfile:")
     for line in image["dockerfile"].splitlines():
         print(f"    {line}")

@@ -265,7 +265,7 @@ capability is there and unused.
   atomic, so the *guarantee* holds — just not that code.
 
   fsspec would be the first dependency. Keep it an extra (`pip install
-  bridges[s3]`) so the local backend stays dependency-free.
+  pybridges[s3]`) so the local backend stays dependency-free.
 
 - **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
   bigger machine. The seam exists — `builder.py` plus `executor.py` — but there

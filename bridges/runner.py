@@ -39,7 +39,23 @@ def _materialize(payload: dict, params: list) -> dict:
     return kwargs
 
 
+def check_version() -> int | None:
+    # The image's Python, not the host's: bridges arrives by bind mount, so
+    # requires-python never sees it. Without this a 3.9 image fails on
+    # eval_str inside core.py, which says nothing about why.
+    if sys.version_info < (3, 10):
+        message = (f"bridges needs Python 3.10+ in the image; "
+                    f"this one has {sys.version.split()[0]}")
+        print(message, file=sys.stderr)
+        (IO / "error.txt").write_text(message + "\n")
+        return 1
+    
+
+
 def main() -> int:
+    if check_version() is not None:
+        return 1
+
     ref = sys.argv[1]
     module_name, fn_name = ref.split(":")
 

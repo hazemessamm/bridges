@@ -96,9 +96,10 @@ mount — here `/app` is `proj/` and `PYTHONPATH` is `/app/src`.
 pip install git+https://github.com/hazemessamm/bridges.git
 ```
 
-Requires Python 3.9+ and a working `docker`. Dependencies: none. Everything Bridges imports is standard library, so it
+Requires Python 3.10+ and a working `docker`. Dependencies: none. Everything Bridges imports is standard library, so it
 cannot conflict with your project's pins, and your image needs no Bridges
-install either.
+install either -- but its base must ship Python 3.10+ too, since Bridges runs
+inside it from the mount.
 
 ## Commands
 

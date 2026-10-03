@@ -17,6 +17,7 @@ or from any script:
     result = summarise.remote(fasta="in.fa", min_length=30)
 """
 
+from bridges.__version__ import __version__
 from bridges.core import (
     File,
     Files,

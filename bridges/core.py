@@ -15,6 +15,7 @@ import hashlib
 import inspect
 import json
 import os
+import types
 import typing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -138,7 +139,7 @@ _SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
 def _unwrap_optional(ann):
     """Optional[X] / X | None -> (X, True); anything else -> (ann, False)."""
     origin = typing.get_origin(ann)
-    if origin is typing.Union or (origin is not None and str(origin) == "types.UnionType"):
+    if origin is typing.Union or origin is types.UnionType:
         args = [a for a in typing.get_args(ann) if a is not type(None)]
         if len(args) == 1:
             return args[0], True
@@ -170,7 +171,17 @@ def _describe(name: str, p: inspect.Parameter) -> dict:
 
 
 def describe_signature(fn) -> list:
-    sig = inspect.signature(fn)
+    # eval_str turns the string annotations left by
+    # `from __future__ import annotations` back into objects, so `ann is File`
+    # can match. Without it every parameter of such a module is kind "json".
+    try:
+        sig = inspect.signature(fn, eval_str=True)
+    except NameError as exc:
+        raise TypeError(
+            f"{fn.__qualname__}: cannot resolve a parameter annotation ({exc}). "
+            "Annotations are evaluated on the host, which has none of the job's "
+            "packages installed -- annotate with a builtin and convert in the body."
+        ) from None
     return [_describe(n, p) for n, p in sig.parameters.items()]
 
 

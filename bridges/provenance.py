@@ -20,6 +20,7 @@ import subprocess
 from pathlib import Path
 
 from bridges import config, logging_config, store
+from bridges.__version__ import __version__
 from bridges.core import Job
 
 logger = logging_config.get(__name__)
@@ -28,16 +29,6 @@ FILENAME = "provenance.json"
 
 # Enough to see what is going on without turning the record into a diff.
 _MAX_DIRTY_PATHS = 20
-
-
-def _bridges_version() -> str:
-    try:
-        from importlib.metadata import version
-
-        return version("bridges")
-    except Exception:
-        # Running from a source tree that was never installed.
-        return "unknown"
 
 
 def _git(root: Path) -> dict | None:
@@ -111,7 +102,7 @@ def describe(job: Job) -> dict:
     mount_root = config.mount_root(job.ref)
 
     return {
-        "bridges_version": _bridges_version(),
+        "bridges_version": __version__,
         "job_ref": job.ref,
         "image": {
             "tag": image.tag,

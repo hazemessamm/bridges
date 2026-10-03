@@ -3,11 +3,13 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bridges"
-version = "0.1.0"
+# "bridges" is taken on PyPI. Only the distribution is renamed: the import
+# name and the command are still bridges.
+name = "pybridges"
+dynamic = ["version"]
 description = "Run a decorated Python function inside a container."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Hazem Essam" }]
 keywords = ["docker", "container", "jobs", "reproducibility"]
@@ -32,3 +34,6 @@ bridges = "bridges.cli:main"
 # Only the library. `examples` is sample code and does not belong in
 # site-packages.
 packages = ["bridges"]
+
+[tool.setuptools.dynamic]
+version = { attr = "bridges.__version__.__version__" }

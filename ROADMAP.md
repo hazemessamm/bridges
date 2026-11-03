@@ -268,8 +268,9 @@ capability is there and unused.
   executes exactly as before; once the container exits, the host copies the
   run directory to `<url>/<run_id>/` in the runs directory's own layout, so the
   `/io` mount, the images and `runner.py` are untouched. Set by `--mirror`,
-  `BRIDGES_MIRROR`, `configure(mirror=)`, `fn.options(mirror=)` or
-  `call(..., mirror=)`; `bridges mirror <run_id>` copies or retries one.
+  `BRIDGES_MIRROR`, `configure(mirror=)`, `with defaults(mirror=)`,
+  `fn.options(mirror=)` or `call(..., mirror=)`; `bridges mirror <run_id>`
+  copies or retries one.
   `run.json` is uploaded last, so its presence marks a complete copy. A failed
   copy records `mirror_error` and never fails the run -- otherwise an expired
   credential makes `fn.remote()` raise, and the natural response reruns the
@@ -287,13 +288,15 @@ capability is there and unused.
   skips directories with no `run.json`, which is exactly what a partial upload
   leaves.
 
-- **Block-scoped defaults** — `with bridges.defaults(mirror=...)`, taking the
-  same keywords as `fn.options`. Wait until a script repeats the same
-  `.options(...)` on several calls *and* `configure()` does not fit because
-  other calls in the process need something different. Keep the setting in a
-  `ContextVar`, not a global, so concurrent requests each see their own -- and
-  make `fn.map` (2.5) submit through `contextvars.copy_context().run`, or pool
-  threads will not see it.
+- **Block-scoped defaults** — done: `with bridges.defaults(mirror=...)`, for
+  sending different groups of runs to different places. It sits between
+  per-call and `configure()` in precedence, and keeps its setting in a
+  `ContextVar`, so concurrent requests each see their own. `mirror` is required
+  for now, so a bare `defaults()` cannot silently clear an outer block; a
+  second setting will have to decide how partial overrides combine.
+
+  One trap left for `fn.map` (2.5): threads in a pool do not inherit the
+  block, so submit each item through `contextvars.copy_context().run`.
 
 - **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
   bigger machine. The seam exists — `builder.py` plus `executor.py` — but there

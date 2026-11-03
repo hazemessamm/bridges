@@ -37,6 +37,7 @@ __all__ = [
     "Run",
     "call",
     "configure",
+    "defaults",
     "function",
     "get_run",
     "output_dir",
@@ -53,6 +54,7 @@ _LAZY = {
     "get_run": "api",
     "recent_runs": "api",
     "configure": "config",
+    "defaults": "config",
 }
 
 

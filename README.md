@@ -211,10 +211,26 @@ run.mirror        # 'gs://lab/runs/3f9a1c2e7b10'
 run.mirror_error  # None, or why the copy failed
 ```
 
-The narrowest setting wins: a per-call `mirror`, then `configure()` or
-`--mirror`, then `BRIDGES_MIRROR`. Per-call settings go through
-`fn.options(...)` rather than `fn.remote(...)` because every keyword `remote()`
-takes belongs to the job.
+To send different groups of runs to different places, use a block. It applies
+to every run started inside it and restores the previous setting on exit:
+
+```python
+with bridges.defaults(mirror="hf://datasets/me/ablation-a/runs"):
+    train.remote(lr=1e-3)
+    evaluate.remote()
+
+with bridges.defaults(mirror="hf://datasets/me/ablation-b/runs"):
+    train.remote(lr=1e-4)
+    evaluate.remote()
+```
+
+`examples/hf_mirror.py` is a runnable version of this, against a Hugging Face
+dataset repo.
+
+The narrowest setting wins: a per-call `mirror`, then a `defaults()` block,
+then `configure()` or `--mirror`, then `BRIDGES_MIRROR`. Per-call settings go
+through `fn.options(...)` rather than `fn.remote(...)` because every keyword
+`remote()` takes belongs to the job.
 
 - The whole run directory is copied, in the same layout: `<url>/<run_id>/`.
   `run.json` goes last, so a copy that has one is complete.
@@ -344,8 +360,9 @@ python -m examples.pipeline examples/sample.fa examples/sample2.fa
 
 `examples/` is an ordinary package with no special status -- `examples/` is not
 a convention Bridges looks for, it is just where these happen to live. It holds
-two jobs (`fasta_stats`, `kmer_profile`) and `pipeline.py`, a driver that chains
-them from a script.
+two jobs (`fasta_stats`, `kmer_profile`) and two drivers: `pipeline.py` chains
+them from a script, and `hf_mirror.py` mirrors runs to a Hugging Face dataset
+repo, one folder per setting.
 
 ## Layout
 

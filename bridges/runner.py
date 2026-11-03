@@ -10,23 +10,19 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import sys
 import traceback
-from pathlib import Path
 
-IO = Path(os.environ.get("BRIDGES_IO", "/io"))
+from bridges.core import io_root
+
+IO = io_root()
 
 
-def _materialize(payload: dict, params: list) -> dict:
-    """Turn JSON argument values into real Python arguments.
-
-    File-typed parameters arrive as paths relative to the run directory and
-    become Path objects under /io.
-    """
+def _materialize(arguments: dict, params: list) -> dict:
+    """Turn JSON arguments into Python ones: file paths become Paths under /io."""
     kinds = {p["name"]: p["kind"] for p in params}
     kwargs = {}
-    for name, value in payload.items():
+    for name, value in arguments.items():
         kind = kinds.get(name)
         if value is None:
             kwargs[name] = None
@@ -39,36 +35,25 @@ def _materialize(payload: dict, params: list) -> dict:
     return kwargs
 
 
-def check_version() -> int | None:
+def main() -> int:
     # The image's Python, not the host's: bridges arrives by bind mount, so
-    # requires-python never sees it. Without this a 3.9 image fails on
-    # eval_str inside core.py, which says nothing about why.
+    # requires-python never checks it, and a 3.9 image would otherwise fail
+    # inside core.py with no hint why.
     if sys.version_info < (3, 10):
-        message = (f"bridges needs Python 3.10+ in the image; "
-                    f"this one has {sys.version.split()[0]}")
+        message = ("bridges needs Python 3.10+ in the image; "
+                   f"this one has {sys.version.split()[0]}")
         print(message, file=sys.stderr)
         (IO / "error.txt").write_text(message + "\n")
         return 1
-    
 
+    module_name, fn_name = sys.argv[1].split(":")
+    call = json.loads((IO / "call.json").read_text())
 
-def main() -> int:
-    if check_version() is not None:
-        return 1
-
-    ref = sys.argv[1]
-    module_name, fn_name = ref.split(":")
-
-    spec = json.loads((IO / "call.json").read_text())
-    module = importlib.import_module(module_name)
-
-    fn = module
+    fn = importlib.import_module(module_name)
     for part in fn_name.split("."):
         fn = getattr(fn, part)
 
-    kwargs = _materialize(spec["arguments"], spec["params"])
-
-    (IO / "outputs").mkdir(parents=True, exist_ok=True)
+    kwargs = _materialize(call["arguments"], call["params"])
 
     try:
         result = fn(**kwargs)

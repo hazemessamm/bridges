@@ -23,7 +23,6 @@ from bridges.core import (
     Files,
     Image,
     Job,
-    coerce,
     function,
     output_dir,
 )
@@ -37,7 +36,6 @@ __all__ = [
     "JobFailed",
     "Run",
     "call",
-    "coerce",
     "configure",
     "function",
     "get_run",
@@ -45,10 +43,8 @@ __all__ = [
     "recent_runs",
 ]
 
-# bridges.api reaches for docker, the run store and the working directory, none
-# of which belong in a container -- and this package is imported inside every
-# one of them. So the host-side names are resolved on first access instead of
-# at import, and only the module a name actually lives in gets imported. PEP 562.
+# Host-side names are imported on first access (PEP 562): this package is also
+# imported inside every container, where bridges.api does not belong.
 _LAZY = {
     "ArgumentError": "api",
     "JobFailed": "api",

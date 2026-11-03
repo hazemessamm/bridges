@@ -5,10 +5,7 @@ from __future__ import annotations
 import subprocess
 from typing import Callable
 
-from bridges import logging_config
 from bridges.core import Image
-
-logger = logging_config.get(__name__)
 
 
 def image_exists(tag: str) -> bool:
@@ -19,25 +16,20 @@ def image_exists(tag: str) -> bool:
     ).returncode == 0
 
 
-def build(image: Image, on_log: Callable[[str], None] | None = None) -> str:
-    """Build the image if its tag is missing. Returns the tag.
+def build(image: Image, on_log: Callable[[str], None]) -> None:
+    """Build the image unless its tag already exists, passing each line to on_log.
 
-    No build context is sent: the Dockerfile never COPYs anything, because the
-    repo is bind-mounted at run time instead.
+    The Dockerfile is piped in on stdin with no build context: it never COPYs
+    anything, because the code is bind-mounted at run time instead.
     """
-    # on_log tees build output into a run's log.txt; without it, build output
-    # is a platform event and goes to the logger.
-    if on_log is None:
-        on_log = logger.info
-
     tag = image.tag
     if image_exists(tag):
         on_log(f"[bridges] image {tag} already built, reusing")
-        return tag
+        return
 
     on_log(f"[bridges] building image {tag}")
     proc = subprocess.Popen(
-        ["docker", "build", "-t", tag, "-f", "-", "."],
+        ["docker", "build", "-t", tag, "-"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -53,4 +45,3 @@ def build(image: Image, on_log: Callable[[str], None] | None = None) -> str:
         raise RuntimeError(f"docker build failed for {tag}")
 
     on_log(f"[bridges] built {tag}")
-    return tag

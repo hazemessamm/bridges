@@ -1,14 +1,16 @@
-"""Logging setup for the control plane.
+"""Logging setup for bridges' own events.
 
-Three kinds of output in this codebase, deliberately kept apart:
+Three kinds of output, kept apart:
 
   1. Platform events (image builds, container lifecycle, failures) -> logging,
      on stderr. This module configures that.
-  2. Output captured from a job's container -> the run's log.txt, and from
-     there the web UI. Those lines are data produced by another process, not
-     log records of ours, so they are not reformatted or levelled.
-  3. CLI display output (job listings, results) -> print, on stdout, so it
-     stays pipeable and is not mixed with diagnostics.
+  2. A job's container output -> the run's log.txt, verbatim. Those lines are
+     another process's data, not our log records.
+  3. CLI display output (listings, results) -> print, on stdout, so it stays
+     pipeable.
+
+Modules log with ``logging.getLogger(__name__)``, which puts them under the
+"bridges" logger configured here.
 """
 
 from __future__ import annotations
@@ -17,22 +19,16 @@ import logging
 import os
 import sys
 
-LOGGER_NAME = "bridges"
 
-
-def setup(level: str | None = None, default: str = "INFO") -> logging.Logger:
-    """Configure the 'bridges' logger. Safe to call more than once.
+def setup(default: str = "INFO") -> logging.Logger:
+    """Send the "bridges" logger to stderr. Safe to call more than once.
 
     ``default`` is the level when BRIDGES_LOG_LEVEL is unset. The CLI passes
-    WARNING because it already streams every event to stdout; logging them to
-    stderr as well would print each line twice. The server passes INFO, since
-    nothing else reports what it is doing.
+    WARNING because it already prints every event to stdout.
     """
-    logger = logging.getLogger(LOGGER_NAME)
+    logger = logging.getLogger("bridges")
     if logger.handlers:
         return logger
-
-    level = (level or os.environ.get("BRIDGES_LOG_LEVEL", default)).upper()
 
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(
@@ -42,11 +38,7 @@ def setup(level: str | None = None, default: str = "INFO") -> logging.Logger:
         )
     )
     logger.addHandler(handler)
-    logger.setLevel(level)
-    logger.propagate = False        # don't double-log through uvicorn's root
+    logger.setLevel(os.environ.get("BRIDGES_LOG_LEVEL", default).upper())
+    # Don't print twice when the host application also logs through the root.
+    logger.propagate = False
     return logger
-
-
-def get(name: str) -> logging.Logger:
-    """Logger for a module, e.g. get(__name__) -> 'bridges.executor'."""
-    return logging.getLogger(name if name.startswith(LOGGER_NAME) else f"{LOGGER_NAME}.{name}")

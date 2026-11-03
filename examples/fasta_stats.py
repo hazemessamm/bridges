@@ -9,7 +9,6 @@ basic_image = bridges.Image(base="python:3.10-slim").pip_install("biopython")
     image=basic_image,
     timeout=300,
     name="FASTA Stats",
-    description="Summarise an uploaded FASTA file. No GPU, fast image build.",
 )
 def fasta_stats(fasta: bridges.File, min_length: int = 0):
     """Report per-sequence length and amino acid composition."""

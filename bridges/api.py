@@ -6,12 +6,8 @@
 
 ``fn.remote(...)`` returns the job's return value and raises on failure.
 ``bridges.call(fn, {...})`` returns a :class:`Run` instead, for when the caller
-also wants the run id, the log, or the files the job wrote.
-
-Why ``fn.remote(...)`` and not ``fn(...)``: inside the container, runner.py
-executes the job by calling ``fn(**kwargs)``. If calling dispatched to Docker,
-a container would launch a container, forever. Keeping ``fn()`` local also
-means the body can be unit-tested without Docker at all.
+also wants the run id, the log, or the files the job wrote. ``fn(...)`` still
+runs the body locally, so it can be tested without Docker.
 """
 
 from __future__ import annotations
@@ -30,8 +26,7 @@ from bridges.core import Job
 class Run:
     """A finished run: what it returned, and where everything else landed.
 
-    Everything here is read from the run's own directory, so a Run reconstructed
-    by :func:`get_run` is indistinguishable from one :func:`call` just produced.
+    Read entirely from the run's directory, so get_run() works from any process.
     """
 
     run_id: str
@@ -45,6 +40,10 @@ class Run:
     created_at: float | None = None
     started_at: float | None = None
     finished_at: float | None = None
+    # Where a copy of this run was sent, and why it did not arrive if it did
+    # not. A failed copy leaves status alone: the run itself still happened.
+    mirror: str | None = None
+    mirror_error: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -74,11 +73,7 @@ class Run:
     @property
     def outputs(self) -> list:
         """Files the job wrote to output_dir(), as paths on the host."""
-        base = self.directory / "outputs"
-        if not base.exists():
-            return []
-        files = (p for p in base.rglob("*") if p.is_file())
-        return sorted(files, key=lambda p: p.relative_to(base).as_posix())
+        return sorted(p for p in (self.directory / "outputs").rglob("*") if p.is_file())
 
     def output(self, name: str) -> Path | None:
         """One output file by name, or None. Safe against a traversing name."""
@@ -95,9 +90,7 @@ class JobFailed(RuntimeError):
     def __init__(self, run: Run):
         self.run = run
         self.run_id = run.run_id
-        # An error that is present but blank -- a container that wrote nothing
-        # but whitespace -- has no last line. Reaching for one anyway would
-        # raise while reporting a failure, hiding the failure being reported.
+        # The error may be blank, so there may be no last line to show.
         lines = (run.error or "").strip().splitlines()
         detail = f": {lines[-1]}" if lines else ""
         super().__init__(f"{run.job_ref} failed (run {run.run_id}){detail}")
@@ -106,10 +99,8 @@ class JobFailed(RuntimeError):
 class ArgumentError(ValueError):
     """A problem with one argument, carrying which parameter it was about.
 
-    A front end names parameters in its own terms -- ``min_length`` in Python,
-    ``--min-length`` on the command line -- so the message is kept as a
-    template rather than a finished string. Subclasses ValueError, so callers
-    that catch that keep working.
+    The message is a template, because each front end names parameters its own
+    way: ``min_length`` in Python, ``--min-length`` on the command line.
     """
 
     def __init__(self, param: str, template: str):
@@ -173,14 +164,11 @@ def stage(job: Job, values: dict) -> tuple:
     """Validate arguments, create a run, and copy file arguments into it.
 
     ``values`` maps parameter names to Python values; a file parameter takes a
-    path or an iterable of paths. Returns ``(run_id, arguments)``, where
-    arguments is the JSON-safe form that crosses into the container -- file
-    parameters rewritten as paths relative to the run directory, which is what
-    runner.py expects on the other side.
+    path or a list of paths. Returns ``(run_id, arguments)``, with file paths
+    rewritten relative to the run directory, as runner.py expects.
 
-    Everything that can be checked without a run directory is checked first.
-    Creating the run before validating would leave an orphaned "queued"
-    directory behind every time an argument is wrong.
+    Arguments are checked before the run is created, so a bad one leaves no
+    orphaned run directory behind.
     """
     known = {p["name"] for p in job.params}
     unknown = set(values) - known
@@ -225,12 +213,12 @@ def stage(job: Job, values: dict) -> tuple:
     return run_id, arguments
 
 
-def _run_from(run_id: str, record: dict) -> Run:
+def _run_from(record: dict) -> Run:
     """Assemble a Run from a stored record plus whatever is in its directory."""
-    directory = store.run_dir(run_id)
+    directory = store.run_dir(record["id"])
 
     return Run(
-        run_id=run_id,
+        run_id=record["id"],
         job_ref=record.get("job_ref", ""),
         status=record.get("status", "unknown"),
         result=store.read_json(directory / "result.json"),
@@ -241,43 +229,38 @@ def _run_from(run_id: str, record: dict) -> Run:
         created_at=record.get("created_at"),
         started_at=record.get("started_at"),
         finished_at=record.get("finished_at"),
+        mirror=record.get("mirror"),
+        mirror_error=record.get("mirror_error"),
     )
 
 
 def get_run(run_id: str) -> Run | None:
-    """Look up a finished run by id. None if there is no such run.
-
-    Named for dict.get, and behaves like it. Run state lives on disk rather
-    than in the process that produced it, so this works across restarts and
-    from a different process entirely.
-    """
+    """Look up a run by id, or None, like dict.get. Works from any process."""
     record = store.get(run_id)
-    return None if record is None else _run_from(run_id, record)
+    return None if record is None else _run_from(record)
 
 
 def recent_runs(limit: int = 50) -> list:
-    """The most recent runs, newest first, as Runs rather than raw records."""
-    return [_run_from(record["id"], record) for record in store.recent(limit)]
+    """The most recent runs, newest first."""
+    return [_run_from(record) for record in store.recent(limit)]
 
 
 def call(fn, arguments: dict | None = None, *, echo: bool = False,
-         check: bool = False) -> Run:
+         check: bool = False, mirror: str | None = None) -> Run:
     """Run a job in its container and return the finished :class:`Run`.
 
     ``fn`` is a decorated function, a Job, or a ``module:function`` string.
     ``echo`` streams container output to stdout as it arrives, which is worth
     turning on for anything long. ``check`` raises :class:`JobFailed` instead of
     returning a failed Run -- the same split as subprocess.run's own ``check``.
+    ``mirror`` copies the finished run to an fsspec URL, in place of the one
+    set by configure() or BRIDGES_MIRROR.
     """
     job = _job_of(fn)
     run_id, staged = stage(job, arguments or {})
-    executor.run_sync(job, staged, run_id=run_id, echo=echo)
+    executor.run_sync(job, staged, run_id=run_id, echo=echo, mirror_url=mirror)
 
-    # Read the finished run back the same way anyone else would, so a Run from
-    # here and a Run from get_run() cannot drift apart.
-    record = store.get(run_id) or {"job_ref": job.ref}
-    run = _run_from(run_id, record)
-
+    run = get_run(run_id)
     if check and not run.ok:
         raise JobFailed(run)
     return run

@@ -10,9 +10,7 @@ from typing import Literal
 
 import bridges
 
-# No pip_install at all: this job needs only the standard library, so its image
-# is the base and nothing else. Smaller spec, faster build, and the Dockerfile
-# stays a dependency bundle.
+# No pip_install: this job needs only the standard library.
 kmer_image = bridges.Image(base="python:3.10-slim")
 
 
@@ -20,7 +18,6 @@ kmer_image = bridges.Image(base="python:3.10-slim")
     image=kmer_image,
     timeout=600,
     name="K-mer Profile",
-    description="Compare sequences across FASTA files by k-mer composition.",
 )
 def kmer_profile(
     fastas: bridges.Files,

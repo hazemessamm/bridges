@@ -3,14 +3,8 @@
     python -m examples.pipeline a.fa b.fa c.fa
 
 Each step is an ordinary container run; the decisions between them are ordinary
-Python. `bridges run` executes one job with fixed arguments, so branching on
-what a job returned, or feeding one job's answer into the next, has to happen
-out here.
-
-This is a *driver*, not a job. It runs on the host and launches containers. A
-decorated function cannot do this from inside its own container: there is no
-docker socket in there, and bridges.api reaches for paths that only exist on
-the host. Compose jobs from a script like this one, not from inside a job.
+Python. This is a driver, not a job: it runs on the host. A job cannot launch
+other jobs from inside its container, which has no docker socket.
 """
 
 import sys
@@ -84,8 +78,6 @@ def main(argv: list) -> int:
     return 0 if summary["compared"] else 1
 
 
-# Guarded, and it matters more than usual here: importing this module must not
-# launch containers. Nothing discovers job modules any more, but a driver that
-# ran on import would be a trap for anyone who imported it for `survey`.
+# Importing this module for `survey` must not launch containers.
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

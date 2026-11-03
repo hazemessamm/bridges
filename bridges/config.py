@@ -1,13 +1,8 @@
-"""Where things live: the runs directory, and what to mount into a container.
+"""Where things live: the runs directory, what to mount, and where to mirror.
 
-Nothing here is a convention imposed on the host project. The directory that
-gets mounted is *derived* from the function being run, so a project can lay its
-code out however it likes and does not need a package named `jobs`, a marker
-file, or any Bridges-shaped structure at all.
-
-Values are read through functions rather than module constants. A constant is
-evaluated at import time, which is before the CLI has parsed its flags -- the
-same capture-the-old-binding trap that the job registry used to warn about.
+Nothing here is a convention imposed on the project: the mounted directory is
+derived from the module being run. Values are read through functions rather
+than module constants, so CLI flags parsed after import still apply.
 """
 
 from __future__ import annotations
@@ -20,32 +15,39 @@ from pathlib import Path
 _OVERRIDES: dict = {}
 
 
-def configure(runs: str | Path | None = None, mount: str | Path | None = None) -> None:
-    """Apply CLI overrides. Call before anything reads a path."""
+def configure(runs: str | Path | None = None, mount: str | Path | None = None,
+              mirror: str | None = None) -> None:
+    """Override the environment for this process. Call before running anything.
+
+        bridges.configure(runs="/var/lib/myapp/runs", mirror="s3://bucket/runs")
+    """
     if runs is not None:
         _OVERRIDES["runs"] = Path(runs).expanduser()
     if mount is not None:
         _OVERRIDES["mount"] = Path(mount).expanduser()
+    if mirror is not None:
+        # Kept as a string: Path("s3://bucket/runs") would collapse the "//".
+        _OVERRIDES["mirror"] = mirror
 
 
-def reset() -> None:
-    """Drop every override, falling back to the environment. For tests."""
-    _OVERRIDES.clear()
-
-
-def _resolve(key: str, env_var: str, fallback) -> Path:
-    """Precedence, stated once: CLI override, then environment, then default."""
+def _override_or_env(key: str, env_var: str) -> Path | None:
+    """The configure() value, else the environment variable, else None."""
     if key in _OVERRIDES:
         return _OVERRIDES[key].resolve()
     raw = os.environ.get(env_var)
-    if raw:
-        return Path(raw).expanduser().resolve()
-    return fallback()
+    return Path(raw).expanduser().resolve() if raw else None
 
 
 def runs_dir() -> Path:
     """Where run directories are written. --runs, BRIDGES_RUNS, else ./runs."""
-    return _resolve("runs", "BRIDGES_RUNS", lambda: (Path.cwd() / "runs").resolve())
+    return _override_or_env("runs", "BRIDGES_RUNS") or (Path.cwd() / "runs").resolve()
+
+
+def mirror_url() -> str | None:
+    """Where finished runs are copied. --mirror, BRIDGES_MIRROR, else nowhere."""
+    if "mirror" in _OVERRIDES:
+        return _OVERRIDES["mirror"]
+    return os.environ.get("BRIDGES_MIRROR") or None
 
 
 def bridges_pkg() -> Path:
@@ -56,14 +58,9 @@ def bridges_pkg() -> Path:
 def import_root(ref: str) -> Path:
     """The directory that must be on sys.path for ``ref`` to import.
 
-    Derived from the module's own location rather than from any convention:
-    import it, then climb out of the package it lives in. For
-    ``pkg.sub.mod:fn`` at ``/x/pkg/sub/mod.py`` that yields ``/x`` -- the same
-    directory Python itself resolved the import against.
-
-    Never overridden. --mount widens what is *visible* to a job; it cannot
-    change where the job's own module is imported from, because that is a fact
-    about the module rather than a preference.
+    For ``pkg.sub.mod:fn`` at ``/x/pkg/sub/mod.py`` this is ``/x``. Never
+    overridden: --mount widens what a job can see, not where its module is
+    imported from.
     """
     module_name = ref.split(":")[0]
     module = importlib.import_module(module_name)
@@ -71,8 +68,8 @@ def import_root(ref: str) -> Path:
         raise RuntimeError(f"cannot locate {module_name} on disk (namespace package?)")
 
     path = Path(module.__file__).resolve()
-    # One level per dot, plus one more when the module is a package, since its
-    # file sits one directory deeper than a plain module's would.
+    # One level per dot, plus one when the module is a package, since its
+    # __init__.py sits one directory deeper.
     depth = module_name.count(".")
     if path.name == "__init__.py":
         depth += 1
@@ -80,11 +77,10 @@ def import_root(ref: str) -> Path:
 
 
 def mount_root(ref: str) -> Path:
-    """The directory to mount at /app. Defaults to the import root.
+    """The directory mounted at /app. --mount, BRIDGES_MOUNT, else the import root.
 
-    --mount or BRIDGES_MOUNT widen it, for a job that reads files living above
-    its own package root -- a datasets/ directory beside src/, say. The import
-    root stays where it is and is put on PYTHONPATH as a path inside the mount,
-    so widening what is visible never breaks the job's own import.
+    Widen it for a job that reads files outside its package, such as a
+    datasets/ directory beside src/. The import root then goes on PYTHONPATH
+    as a path inside the mount.
     """
-    return _resolve("mount", "BRIDGES_MOUNT", lambda: import_root(ref))
+    return _override_or_env("mount", "BRIDGES_MOUNT") or import_root(ref)

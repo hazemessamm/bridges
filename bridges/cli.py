@@ -7,14 +7,11 @@
     bridges logs       <run_id>
     bridges runs
     bridges provenance <run_id>
+    bridges mirror     <run_id> --to s3://bucket/runs
 
-A job is named by an explicit ``module:function`` reference. Importing that
-module is all it takes -- the decorator attaches the spec to the function -- so
-there is nothing to discover and no project layout to conform to.
-
-`run` executes in the calling process and streams container output to stdout,
-so it behaves like running the script directly, and exits non-zero if the job
-failed.
+A job is named by its ``module:function`` reference; importing the module is
+all it takes to find it. `run` streams container output to stdout and exits
+non-zero if the job failed.
 """
 
 from __future__ import annotations
@@ -25,12 +22,43 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from bridges import api, builder, config, executor, logging_config, store
-from bridges.core import coerce
+from bridges import api, builder, config, executor, logging_config, mirror
 
 
 def _flag(name: str) -> str:
     return "--" + name.replace("_", "-")
+
+
+def _boolean(raw: str) -> bool:
+    lowered = raw.lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"invalid boolean value: {raw!r}")
+
+
+def _json(raw: str):
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        raise argparse.ArgumentTypeError(f"invalid JSON value: {raw!r}") from None
+
+
+def _paths(raw: str) -> list:
+    return raw.split(",")
+
+
+# How each parameter kind is read from its flag; anything else stays a string.
+# A value that does not convert is reported by argparse, not as a traceback.
+_PARSERS = {
+    "integer": int,
+    "number": float,
+    "boolean": _boolean,
+    "json": _json,
+    "file": _paths,
+    "files": _paths,
+}
 
 
 def _load(ref: str):
@@ -58,7 +86,10 @@ def cmd_show(args) -> None:
 
 
 def cmd_build(args) -> None:
-    builder.build(_load(args.ref).image)
+    try:
+        builder.build(_load(args.ref).image, on_log=print)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
 
 
 def cmd_dockerfile(args) -> None:
@@ -109,13 +140,27 @@ def cmd_provenance(args) -> None:
 
 
 def cmd_logs(args) -> None:
-    print(store.read_log(args.run_id), end="")
+    run = api.get_run(args.run_id)
+    if run is None:
+        sys.exit(f"no such run: {args.run_id}")
+    print(run.log, end="")
+
+
+def cmd_mirror(args) -> None:
+    base = args.to or config.mirror_url()
+    if not base:
+        sys.exit("nowhere to mirror to: pass --to URL, or set --mirror or BRIDGES_MIRROR")
+    if api.get_run(args.run_id) is None:
+        sys.exit(f"no such run: {args.run_id}")
+    if not mirror.push(args.run_id, base, on_log=lambda line: print(f"[bridges] {line}")):
+        sys.exit(1)
+    print(f"[bridges] mirrored: {mirror.target(base, args.run_id)}")
 
 
 def cmd_runs(args) -> None:
     runs = api.recent_runs(args.limit)
     if not runs:
-        print(f"no runs in {store.default().runs_dir}")
+        print(f"no runs in {config.runs_dir()}")
         return
     for run in runs:
         when = datetime.fromtimestamp(run.created_at).strftime("%Y-%m-%d %H:%M")
@@ -128,21 +173,13 @@ def cmd_run(args, extra: list) -> None:
 
     parser = argparse.ArgumentParser(prog=f"bridges run {job.ref}", add_help=False)
     for p in job.params:
-        parser.add_argument(_flag(p["name"]), dest=p["name"], default=None)
+        parser.add_argument(_flag(p["name"]), dest=p["name"], default=None,
+                            type=_PARSERS.get(p["kind"], str))
     parsed = vars(parser.parse_args(extra))
 
-    # Turn flag strings into Python values, then hand them to the same staging
-    # path bridges.api uses -- which validates before creating a run directory,
-    # so a bad argument leaves nothing behind.
-    values = {}
-    for p in job.params:
-        raw = parsed.get(p["name"])
-        if raw is None:
-            continue
-        values[p["name"]] = (
-            raw.split(",") if p["kind"] in ("file", "files")
-            else coerce(raw, p["kind"])
-        )
+    # Flags left out stay None, so stage() can fill in defaults and report
+    # missing required ones.
+    values = {name: value for name, value in parsed.items() if value is not None}
 
     try:
         run_id, arguments = api.stage(job, values)
@@ -155,21 +192,22 @@ def cmd_run(args, extra: list) -> None:
     print(f"[bridges] run {run_id}")
     executor.run_sync(job, arguments, run_id=run_id, echo=True)
 
-    record = store.get(run_id)
-    run_dir = store.run_dir(run_id)
-    result_path = run_dir / "result.json"
+    run = api.get_run(run_id)
+    result_path = run.directory / "result.json"
     if result_path.exists():
         print("\n[bridges] result:")
         print(result_path.read_text())
 
-    written = store.artifacts(run_id)
-    for artifact in written:
-        path = run_dir / "outputs" / artifact["name"]
-        print(f"[bridges] output: {path} ({artifact['size']} bytes)")
-    if not written:
+    outputs = run.outputs
+    for path in outputs:
+        print(f"[bridges] output: {path} ({path.stat().st_size} bytes)")
+    if not outputs:
         print("[bridges] no output files were written")
+    # A failed copy already said so in the log as it happened.
+    if run.mirror and not run.mirror_error:
+        print(f"[bridges] mirrored: {run.mirror}")
 
-    sys.exit(0 if record["status"] == "succeeded" else 1)
+    sys.exit(0 if run.ok else 1)
 
 
 def main() -> None:
@@ -190,6 +228,9 @@ def main() -> None:
                         help="where run directories are written (env: BRIDGES_RUNS)")
     parser.add_argument("--mount", metavar="DIR",
                         help="directory to mount at /app (env: BRIDGES_MOUNT)")
+    parser.add_argument("--mirror", metavar="URL",
+                        help="copy each finished run here: s3://, gs://, hf://, "
+                             "or a path (env: BRIDGES_MIRROR)")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -216,6 +257,12 @@ def main() -> None:
     p_prov.add_argument("--json", action="store_true", help="raw record")
     p_prov.set_defaults(handler=cmd_provenance)
 
+    p_mirror = sub.add_parser("mirror", help="copy a past run to a mirror")
+    p_mirror.add_argument("run_id")
+    p_mirror.add_argument("--to", metavar="URL",
+                          help="destination; defaults to --mirror / BRIDGES_MIRROR")
+    p_mirror.set_defaults(handler=cmd_mirror)
+
     p_runs = sub.add_parser("runs", help="list recent runs")
     p_runs.add_argument("-n", "--limit", type=int, default=20)
     p_runs.set_defaults(handler=cmd_runs)
@@ -223,8 +270,7 @@ def main() -> None:
     args, extra = parser.parse_known_args()
 
     logging_config.setup(default="WARNING")
-    config.configure(runs=args.runs, mount=args.mount)
-    store.init()
+    config.configure(runs=args.runs, mount=args.mount, mirror=args.mirror)
 
     if args.command == "run":
         cmd_run(args, extra)

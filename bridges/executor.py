@@ -1,16 +1,15 @@
 """Run a job: build its image if needed, start a container, capture logs.
 
-A run executes in the calling thread. If it needs GPUs it leases them from the
-devices listed in BRIDGES_GPUS (e.g. "0,1"), one lock file per device, so the
-lease holds across every process on the host rather than the threads of one.
-With no GPUs configured, GPU jobs still run, on CPU, which is what makes this
-usable on a laptop.
+A run executes in the calling thread. GPUs are leased from the devices in
+BRIDGES_GPUS (e.g. "0,1") with one lock file per device, so a lease holds
+across every process on the host. With none configured, GPU jobs run on CPU.
 """
 
 from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -20,10 +19,10 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
-from bridges import builder, config, logging_config, provenance, store
+from bridges import builder, config, mirror, provenance, store
 from bridges.core import Job
 
-logger = logging_config.get(__name__)
+logger = logging.getLogger(__name__)
 
 # Every process that may lease a GPU must see the same directory. Lock files
 # are never deleted: removing one while it is held lets another process lock a
@@ -31,29 +30,24 @@ logger = logging_config.get(__name__)
 _LOCK_DIR = Path(os.environ.get("BRIDGES_LOCK_DIR", "/tmp/bridges-gpu-locks"))
 
 # Shared across all jobs so model weights are downloaded once, not per image.
+# `docker run` creates it on first use.
 WEIGHTS_VOLUME = "bridges-weights"
 
-# How much of an error to keep in run.json. The tail, since that is where a
-# traceback says what actually went wrong.
+# How much of an error to keep in run.json: the tail, where a traceback says
+# what went wrong.
 _MAX_ERROR_CHARS = 4000
 
+# Where a plain `pip install` puts packages. Debian and Ubuntu's system Python
+# uses dist-packages; everything else uses site-packages.
+_SITE_DIRS = ("site-packages", "dist-packages")
 
-def _ensure_weights_volume() -> None:
-    subprocess.run(
-        ["docker", "volume", "create", WEIGHTS_VOLUME],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
 
 
 def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
     io_dir = store.run_dir(run_id).resolve()
 
-    # Two separate questions, deliberately answered separately. What to mount is
-    # "everything the job needs to see"; what goes on PYTHONPATH is "where the
-    # job's own module is imported from". They are the same directory until
-    # --mount widens the first, and collapsing them into one value is what used
-    # to make --mount unusable.
+    # What the job can see and where its module imports from are separate
+    # questions; they differ once --mount widens the first.
     app = config.mount_root(job.ref)
     imports = config.import_root(job.ref)
     pkg = config.bridges_pkg()
@@ -69,10 +63,8 @@ def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
                 f"mounted directory {app}. Mount a parent of it, or drop --mount."
             ) from None
 
-    # bridges has to be importable inside the container too. Mount the package
-    # itself rather than its parent: on an installed copy the parent is
-    # site-packages, and putting that on the path would expose host-architecture
-    # builds of every installed package to an emulated container.
+    # bridges must import inside the container too. Mount the package, not its
+    # parent: for an installed copy that is site-packages, full of host builds.
     path_entries = [import_path]
     extra_mount: list = []
     if pkg.parent != imports:
@@ -95,9 +87,8 @@ def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
         "-w", "/app",
     ] + extra_mount
     if gpu_ids:
-        # --gpus parses its value as CSV, so a device list must be wrapped in
-        # literal double quotes or docker splits it at the comma. The quotes
-        # are for docker's parser; there is no shell here.
+        # --gpus parses its value as CSV, so a device list needs literal quotes
+        # or docker splits it at the comma. There is no shell here.
         cmd += ["--gpus", f'"device={",".join(gpu_ids)}"']
     cmd += [job.image.tag, "python", "-m", "bridges.runner", job.ref]
     return cmd
@@ -130,11 +121,9 @@ def _run_container(cmd: list, run_id: str, timeout: int, log) -> int:
 def _lease_gpus(count: int | None):
     """Hold ``count`` devices from BRIDGES_GPUS for the duration of a run.
 
-    Each device is an flock on its own lock file. The kernel drops a lock when
-    its file closes, which includes the process dying, so a crashed run
-    cannot leak a GPU. All or nothing: either every requested device is
-    locked or none is. Yields the device ids; an empty list means run on CPU,
-    which happens only when no GPU is wanted or this host has none configured.
+    Yields the device ids, or an empty list to run on CPU. Each device is an
+    flock on its own file, which the kernel releases when the file closes,
+    even if the process dies, so a crashed run cannot leak a GPU.
     """
     devices = [d.strip() for d in os.environ.get("BRIDGES_GPUS", "").split(",") if d.strip()]
     if not count or not devices:
@@ -163,7 +152,7 @@ def _lease_gpus(count: int | None):
 
         if len(collected_gpus) < count:
             raise RuntimeError(
-                f"Requested {count} GPUs, only {len(collected_gpus)} free right now"
+                f"wanted {count} GPUs, only {len(collected_gpus)} free right now"
             )
         yield [dev for dev, _ in collected_gpus]
 
@@ -172,7 +161,7 @@ def _lease_gpus(count: int | None):
             f.close()  # closing the file releases its lock
 
 
-def _execute(job: Job, run_id: str, echo: bool = False) -> None:
+def _execute(job: Job, run_id: str, echo: bool, mirror_url: str | None) -> None:
     def log(line: str) -> None:
         """A line the user should see: run log, and stdout under the CLI."""
         store.append_log(run_id, line)
@@ -187,8 +176,6 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
     try:
         store.update(run_id, status="building", started_at=time.time())
         builder.build(job.image, on_log=log)
-
-        _ensure_weights_volume()
         store.update(run_id, status="running")
 
         with _lease_gpus(job.num_gpus) as leased_gpus:
@@ -223,31 +210,24 @@ def _execute(job: Job, run_id: str, echo: bool = False) -> None:
             finished_at=time.time(),
         )
 
+    # After the GPU lease, so an upload does not hold a device, and after the
+    # except, so failed runs are mirrored too.
+    base = mirror_url or config.mirror_url()
+    if base:
+        mirror.push(run_id, base, on_log=event)
 
-def prepare_run(job: Job, arguments: dict, run_id: str | None = None) -> str:
-    """Create (or finalise) a run directory and write its call spec."""
-    if run_id is None:
-        run_id = store.create(job.ref, arguments)
-    else:
-        store.update(run_id, arguments=arguments)
 
+def run_sync(job: Job, arguments: dict, run_id: str, echo: bool = True,
+             mirror_url: str | None = None) -> None:
+    """Run a job in the calling thread, in a run api.stage() already created.
+
+    ``mirror_url`` overrides config.mirror_url() for this run. Not named
+    ``mirror``, which would hide the module of that name.
+    """
+    store.update(run_id, arguments=arguments)
     run_dir = store.run_dir(run_id)
     call = {"ref": job.ref, "arguments": arguments, "params": job.params}
     (run_dir / "call.json").write_text(json.dumps(call, indent=2))
-
-    # call.json says what was called; this says what it was called against.
     provenance.write(job, run_dir)
-    return run_id
 
-
-def run_sync(job: Job, arguments: dict, run_id: str | None = None,
-             echo: bool = True) -> str:
-    """Run a job in the calling thread, and return its run id.
-
-    ``run_id`` finalises a run the caller already created -- both the CLI and
-    bridges.api create one first, because file arguments have to be staged
-    into its directory before the job can be handed the paths.
-    """
-    run_id = prepare_run(job, arguments, run_id)
-    _execute(job, run_id, echo=echo)
-    return run_id
+    _execute(job, run_id, echo, mirror_url)

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import inspect
-import json
 import os
 import types
 import typing
@@ -21,15 +20,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
-# --------------------------------------------------------------------------
-# Parameter marker types
-# --------------------------------------------------------------------------
-
 class File:
-    """Annotate a parameter with this to get a file upload in the web form.
+    """Annotate a parameter with this to pass it a file.
 
-    The function receives a ``pathlib.Path`` pointing at the uploaded file
-    inside the container.
+    The function receives a ``pathlib.Path`` to the file inside the container.
     """
 
 
@@ -37,17 +31,10 @@ class Files:
     """Like :class:`File`, but accepts many files; the function gets a list."""
 
 
-# --------------------------------------------------------------------------
-# Container-side IO conventions
-# --------------------------------------------------------------------------
-
 def io_root() -> Path:
     """The run's directory as seen from inside the container.
 
-    Read per call rather than captured at import, so that calling a job
-    function directly -- to test its body without Docker -- can point it
-    somewhere writable by setting BRIDGES_IO at any time. The executor always
-    sets it for a real run.
+    Read per call, so a test can set BRIDGES_IO before calling fn() directly.
     """
     return Path(os.environ.get("BRIDGES_IO", "/io"))
 
@@ -58,10 +45,6 @@ def output_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
-
-# --------------------------------------------------------------------------
-# Image spec
-# --------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Image:
@@ -97,14 +80,9 @@ class Image:
 
     def dockerfile(self) -> str:
         if self.platform:
-            # Pinning the platform here rather than passing --platform to
-            # `docker run`: an explicit --platform makes docker re-resolve the
-            # tag and try to pull it, which fails for a locally built image.
-            # The image is single-arch, so the runtime emulates it anyway.
-            #
-            # The check directive silences a BuildKit lint that wants
-            # $TARGETPLATFORM here; a constant is the whole point. It is only
-            # emitted when a platform is set, so other specs keep their tags.
+            # Pinned here, not with `docker run --platform`, which tries to
+            # pull the tag and fails for a locally built image. The check
+            # directive silences a BuildKit lint that wants $TARGETPLATFORM.
             lines = [
                 "# check=skip=FromPlatformFlagConstDisallowed",
                 f"FROM --platform={self.platform} {self.base}",
@@ -113,25 +91,15 @@ class Image:
             lines = [f"FROM {self.base}"]
         lines += [f"ENV {k}={v}" for k, v in self.env_vars]
         lines += list(self.steps)
-        # Nothing else: an Image is a dependency bundle, not a code bundle. The
-        # code is bind-mounted at run time rather than COPY'd, and where it
-        # lands is the executor's business -- it passes PYTHONPATH and the
-        # working directory itself, so the same spec works whatever the layout.
+        # No COPY: the code is bind-mounted at run time, not baked in.
         return "\n".join(lines) + "\n"
-
-    @property
-    def digest(self) -> str:
-        return hashlib.sha256(self.dockerfile().encode()).hexdigest()[:12]
 
     @property
     def tag(self) -> str:
         """Content-addressed tag: same spec -> same tag -> build happens once."""
-        return f"bridges/img:{self.digest}"
+        digest = hashlib.sha256(self.dockerfile().encode()).hexdigest()[:12]
+        return f"bridges/img:{digest}"
 
-
-# --------------------------------------------------------------------------
-# Signature -> form schema
-# --------------------------------------------------------------------------
 
 _SCALARS = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
@@ -185,46 +153,33 @@ def describe_signature(fn) -> list:
     return [_describe(n, p) for n, p in sig.parameters.items()]
 
 
-def coerce(raw, kind: str):
-    """Turn a string from a form field or CLI flag into the parameter's type."""
-    if raw is None or raw == "":
-        return None
-    if kind == "integer":
-        return int(raw)
-    if kind == "number":
-        return float(raw)
-    if kind == "boolean":
-        return str(raw).lower() in ("1", "true", "on", "yes")
-    if kind == "json":
-        return json.loads(raw)
-    return raw
-
-
-# --------------------------------------------------------------------------
-# Jobs
-# --------------------------------------------------------------------------
-
 @dataclass
 class Job:
     ref: str
     name: str
-    description: str
     image: Image
     num_gpus: int | None
     timeout: int
     params: list
     fn: typing.Callable = field(repr=False, default=None)
 
-    def to_dict(self) -> dict:
-        return {
-            "ref": self.ref,
-            "name": self.name,
-            "description": self.description,
-            "num_gpus": self.num_gpus,
-            "timeout": self.timeout,
-            "image_tag": self.image.tag,
-            "params": self.params,
-        }
+
+@dataclass(frozen=True)
+class Options:
+    """Per-call settings, kept apart from the job's own keyword arguments.
+
+        fn.options(mirror="s3://bucket/runs").remote(epochs=3)
+    """
+
+    fn: typing.Callable
+    mirror: str | None = None
+
+    def remote(self, **kwargs):
+        """Run the function in its container and return what it returned."""
+        # Imported here: this module is loaded inside every container.
+        from bridges.api import call
+
+        return call(self.fn, kwargs, check=True, mirror=self.mirror).result
 
 
 def function(
@@ -232,7 +187,6 @@ def function(
     num_gpus: int | None = None,
     timeout: int = 3600,
     name: str | None = None,
-    description: str | None = None,
 ):
     """Mark a function as runnable in a container.
 
@@ -251,7 +205,6 @@ def function(
         job = Job(
             ref=ref,
             name=name or fn.__name__.replace("_", " ").title(),
-            description=description or (inspect.getdoc(fn) or "").strip(),
             image=image,
             num_gpus=num_gpus,
             timeout=timeout,
@@ -260,21 +213,13 @@ def function(
         )
         fn.job = job
 
-        def remote(**kwargs):
-            """Run this function in its container; return what it returned.
+        def options(*, mirror: str | None = None) -> Options:
+            return Options(fn, mirror=mirror)
 
-            Deliberately not __call__: runner.py executes a job by calling
-            fn(**kwargs) inside the container, so dispatching from __call__
-            would have a container launch a container. Calling fn() directly
-            still runs the body here, which is what makes it testable.
-            """
-            # Imported lazily. This module is imported inside every container,
-            # where bridges.api's host-side machinery has no business being.
-            from bridges.api import call
-
-            return call(fn, kwargs, check=True).result
-
-        fn.remote = remote
+        fn.options = options
+        # Not __call__: runner.py calls fn(**kwargs) inside the container, so
+        # dispatching from __call__ would have a container launch a container.
+        fn.remote = Options(fn).remote
         return fn
 
     return decorator

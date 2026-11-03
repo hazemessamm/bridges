@@ -27,6 +27,15 @@ classifiers = [
 # package is bind-mounted at run time.
 dependencies = []
 
+# Mirroring finished runs to object storage (bridges/mirror.py) needs fsspec,
+# which would be the first thing bridges depends on, so it is opt-in, one extra
+# per protocol. Host-side only: images never install these.
+[project.optional-dependencies]
+s3 = ["fsspec", "s3fs"]
+gcs = ["fsspec", "gcsfs"]
+azure = ["fsspec", "adlfs"]
+hf = ["fsspec", "huggingface_hub"]
+
 [project.scripts]
 bridges = "bridges.cli:main"
 

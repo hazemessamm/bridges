@@ -1,29 +1,24 @@
-"""What a run ran in, recorded beside it.
+"""What a run ran in, recorded beside it as provenance.json.
 
-A run's arguments already say what was *called*. This says what it was called
-against: which image, generated from which Dockerfile, for which architecture,
-from which commit of which directory, by which version of bridges.
-
-Without it, a run is only reproducible until someone edits an `Image` spec —
-the tag is a hash of a Dockerfile that was generated in memory and never
-written down, so the old tag stops resolving to anything reconstructable.
-
-Recorded when the run is prepared, not after it finishes, because every input
-is known by then: an image tag is a pure function of its spec and does not need
-the build to have happened.
+call.json says what was called; this says what it ran against: the image and
+the Dockerfile it came from, the architecture, the git commit, and the bridges
+version. The Dockerfile is generated in memory, so without this an edited
+`Image` spec leaves no way to rebuild an old run's image. Written when the run
+is prepared, since all of it is known before the build.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 
-from bridges import config, logging_config, store
+from bridges import config, store
 from bridges.__version__ import __version__
 from bridges.core import Job
 
-logger = logging_config.get(__name__)
+logger = logging.getLogger(__name__)
 
 FILENAME = "provenance.json"
 
@@ -52,11 +47,8 @@ def _git(root: Path) -> dict | None:
         # No git binary, or it hung. Not a reason to fail a run.
         return None
 
-    # A dirty tree means the sha does not describe what actually ran, which is
-    # exactly what someone reading this later needs to be warned about. The
-    # paths come along so the warning is checkable rather than just alarming --
-    # a modified source file and a stray editor backup both read as "dirty"
-    # otherwise.
+    # The paths make "dirty" checkable: otherwise a modified source file and a
+    # stray editor backup look the same.
     changed = _changed_paths(status.stdout, root)
     return {
         "sha": head.stdout.strip(),
@@ -67,12 +59,10 @@ def _git(root: Path) -> dict | None:
 
 
 def _changed_paths(porcelain: str, root: Path) -> list:
-    """Paths differing from HEAD, excluding the run directory we wrote ourselves.
+    """Paths differing from HEAD, minus the runs directory bridges writes itself.
 
-    Bridges puts runs inside the project by default, so without this the first
-    run of any job marks its own repository dirty. Nothing else is filtered:
-    `__pycache__` and friends are the ecosystem's noise, and .gitignore is
-    where a project says so -- git has already applied it by this point.
+    Runs live inside the project by default, so otherwise every run would mark
+    its own repository dirty. Anything else is for the project's .gitignore.
     """
     try:
         ours = config.runs_dir().relative_to(root).as_posix()
@@ -83,11 +73,8 @@ def _changed_paths(porcelain: str, root: Path) -> list:
     for line in porcelain.splitlines():
         # Porcelain v1: two status characters, a space, then the path.
         status, path = line[:2], line[3:].strip()
-        if not path:
-            continue
-        # A rename or copy reads "old -> new". The destination is the file that
-        # is there now, so that is the one worth naming.
-        if status[0] in ("R", "C") and " -> " in path:
+        # A rename or copy reads "old -> new"; name the file that is there now.
+        if status[0] in ("R", "C"):
             path = path.split(" -> ", 1)[1]
         path = path.strip('"')
         if ours and (path == ours or path.startswith(f"{ours}/")):
@@ -108,8 +95,7 @@ def describe(job: Job) -> dict:
             "tag": image.tag,
             "base": image.base,
             "platform": image.platform,
-            # The generated Dockerfile exists nowhere else -- it is piped to
-            # docker build on stdin and discarded.
+            # Exists nowhere else: it is piped to docker build and discarded.
             "dockerfile": image.dockerfile(),
         },
         "code": {

@@ -9,10 +9,10 @@ Effort estimates assume the current shape and are honest guesses, not promises.
 
 | | |
 | --- | --- |
-| Install | `pip install -e`, zero dependencies, stdlib only |
-| Front ends | `bridges` CLI, and `fn.remote()` / `bridges.call()` from Python |
+| Install | `pip install -e`, zero dependencies, stdlib only; fsspec extras for mirroring |
+| Front ends | `bridges` CLI, and `fn.remote()` / `fn.options(...).remote()` / `bridges.call()` from Python |
 | Execution | synchronous, one container per run, in the calling thread |
-| State | one directory per run, `run.json` inside it |
+| State | one directory per run, `run.json` inside it; optionally mirrored to any fsspec URL |
 | Images | content-addressed on the Dockerfile; no `COPY`, no build context |
 | Code delivery | bind mount, derived from the job's own module location |
 | Tests | none |
@@ -78,7 +78,7 @@ answerable from the record rather than from memory.
 - [x] `Run.provenance`, and `bridges provenance <run_id>` (`--json` for raw)
 - [x] `bridges dockerfile <ref>` to print a job's resolved Dockerfile
 
-Done, in `bridges/provenance.py`, called from `executor.prepare_run`. Writing it
+Done, in `bridges/provenance.py`, called from `executor.run_sync`. Writing it
 never fails a run -- a failure is logged and the run continues.
 
 Two things the work turned up. The dirty check records *which* paths differ, not
@@ -174,8 +174,8 @@ And the `json` fallback is dishonest: any unrecognised annotation — `Window`,
 a dict. No error at decoration, no error at parse; it surfaces as an
 `AttributeError` inside the container, possibly hours later.
 
-- [ ] Move it into `cli.py`; drop it from `core.py` and from `__all__`
-- [ ] Let argparse do the converting via `type=`, so a bad value produces
+- [x] Move it into `cli.py`; drop it from `core.py` and from `__all__`
+- [x] Let argparse do the converting via `type=`, so a bad value produces
       `argument --min-length: invalid int value: 'abc'` and the right exit code
 - [ ] Make the fallback honest — rename the kind to `any`, or reject
       unsupported annotations at decoration time
@@ -244,9 +244,9 @@ capability is there and unused.
   run and the machine that reads it are different ones, which is the real
   trigger: not volume, but a second host.
 
-  The storage seam is already there. `Store` holds its root as constructor
-  state and everything reaches run state through it, so a remote backend is a
-  second `Store` rather than a change spread across the codebase.
+  The storage seam is already there. Everything reaches run state through
+  `store.py`'s functions, so a remote backend changes that one module rather
+  than the whole codebase.
 
   **The blocker is not storage, it is the `/io` mount.** `_docker_command`
   bind-mounts `store.run_dir(run_id)` into the container, and Docker cannot
@@ -264,8 +264,36 @@ capability is there and unused.
   from `os.replace`. Object stores have no atomic rename, but a single PUT is
   atomic, so the *guarantee* holds — just not that code.
 
-  fsspec would be the first dependency. Keep it an extra (`pip install
-  pybridges[s3]`) so the local backend stays dependency-free.
+  **The write half is done, as a mirror** (`bridges/mirror.py`). The run
+  executes exactly as before; once the container exits, the host copies the
+  run directory to `<url>/<run_id>/` in the runs directory's own layout, so the
+  `/io` mount, the images and `runner.py` are untouched. Set by `--mirror`,
+  `BRIDGES_MIRROR`, `configure(mirror=)`, `fn.options(mirror=)` or
+  `call(..., mirror=)`; `bridges mirror <run_id>` copies or retries one.
+  `run.json` is uploaded last, so its presence marks a complete copy. A failed
+  copy records `mirror_error` and never fails the run -- otherwise an expired
+  credential makes `fn.remote()` raise, and the natural response reruns the
+  whole job to retry an upload. fsspec is an extra per protocol
+  (`pybridges[s3]`, `[gcs]`, `[azure]`, `[hf]`), imported only when a run is
+  mirrored, so the base install stays dependency-free.
+
+  Verified against local paths, `file://` and `memory://` only, not yet real
+  S3, GCS or Hugging Face. Hugging Face's fsspec layer may commit once per
+  file, which is worth checking before mirroring a run with many outputs.
+
+  **Still open: the read half.** A second host still cannot `get_run`,
+  `bridges logs` or `bridges runs` against a mirror. That is a read-only fsspec
+  version of `store.py` over the same layout -- and `store.recent` already
+  skips directories with no `run.json`, which is exactly what a partial upload
+  leaves.
+
+- **Block-scoped defaults** — `with bridges.defaults(mirror=...)`, taking the
+  same keywords as `fn.options`. Wait until a script repeats the same
+  `.options(...)` on several calls *and* `configure()` does not fit because
+  other calls in the process need something different. Keep the setting in a
+  `ContextVar`, not a global, so concurrent requests each see their own -- and
+  make `fn.map` (2.5) submit through `contextvars.copy_context().run`, or pool
+  threads will not see it.
 
 - **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
   bigger machine. The seam exists — `builder.py` plus `executor.py` — but there

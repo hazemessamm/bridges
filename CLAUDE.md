@@ -8,18 +8,23 @@ reference. There is no job catalog, no directory convention, and no server.
 bridges run mypkg.train:main --epochs 3
 ```
 
-## Standing rules
+## Writing code
 
-**Never delete a file. Move it to `legacy/`.** This applies to code that is being
-replaced as well as to files that are simply no longer wanted. If a change makes a
-block of code redundant rather than a whole file, lift that block into a new file
-under `legacy/` so it is preserved.
+Favor simplicity and obviousness over cleverness, and clarity over performance
+that does not affect the task.
 
-**Hand code over in chat; do not write it into the repo.** I am implementing
-`ROADMAP.md` myself to learn this system. When I ask for code or an
-implementation, put it in the reply, explain it, and let me type it in. Do not
-create or edit source files unless I explicitly say to write it yourself. Reading
-files, searching and running commands are still fine.
+- **Scope.** Make the smallest complete change that satisfies the request. No
+  speculative features, extra configuration, frameworks, or unrelated cleanup.
+- **Performance.** Add complexity for optimization only when a measured
+  bottleneck or a concrete requirement justifies it.
+- **Minimal means fewer concepts to understand**, not the fewest possible lines
+  or compressed code. Use descriptive names and straightforward control flow.
+- **Helpers.** Add one only when it makes the code easier to follow or keeps a
+  shared definition consistent. Avoid layers that merely forward calls.
+- **Validation.** Keep necessary validation and useful error messages. Do not
+  add defensive machinery for hypothetical cases.
+- **Comments and docstrings.** Keep them short. Explain non-obvious choices and
+  show a small usage example; do not narrate code that already explains itself.
 
 ## Invariants
 
@@ -74,6 +79,7 @@ so a numpy array comes back as its repr. Return plain types and write real data 
 | `bridges/builder.py` | generates the Dockerfile and builds it |
 | `bridges/executor.py` | assembles `docker run`, streams logs, enforces timeout |
 | `bridges/store.py` | run directories and their `run.json` records |
+| `bridges/mirror.py` | copies finished runs to any fsspec URL; host-side only |
 | `bridges/config.py` | mount root derivation and paths |
 | `bridges/provenance.py` | what each run ran in, written beside it |
 | `bridges/cli.py` | the command line interface |

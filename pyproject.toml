@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61"]
+# 77 is the first to accept `license` as a plain SPDX string.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -35,9 +36,14 @@ s3 = ["fsspec", "s3fs"]
 gcs = ["fsspec", "gcsfs"]
 azure = ["fsspec", "adlfs"]
 hf = ["fsspec", "huggingface_hub"]
+test = ["pytest", "fsspec"]
 
 [project.scripts]
 bridges = "bridges.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/hazemessamm/bridges"
+Issues = "https://github.com/hazemessamm/bridges/issues"
 
 [tool.setuptools]
 # Only the library. `examples` is sample code and does not belong in
@@ -46,3 +52,9 @@ packages = ["bridges"]
 
 [tool.setuptools.dynamic]
 version = { attr = "bridges.__version__.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The repo root, so tests can import `examples` and the jobs in `tests/`.
+pythonpath = ["."]
+markers = ["docker: needs a running Docker daemon"]

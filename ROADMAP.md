@@ -15,12 +15,28 @@ Effort estimates assume the current shape and are honest guesses, not promises.
 | State | one directory per run, `run.json` inside it; optionally mirrored to any fsspec URL |
 | Images | content-addressed on the Dockerfile; no `COPY`, no build context |
 | Code delivery | bind mount, derived from the job's own module location |
-| Tests | none |
+| Tests | pytest, 60 tests; the two that need Docker skip without a daemon |
 
 Verified working end to end: CLI, the Python API, chained jobs from a script
 (`examples/pipeline.py`), an external project with sibling imports, x86
 emulation on an ARM host, and four concurrent containers driven by a FastAPI
 service using this as a dependency.
+
+## Direction
+
+A small, sharp tool rather than a platform: your function, in your own Docker
+image, with no account, no server and no dependencies, and every run recording
+exactly what it ran in. Depth over breadth. That decides where it grows:
+
+- **Trustworthy before bigger.** Tests and a PyPI release come before new
+  features.
+- **One remote backend, not one per cloud.** Any machine with Docker that you
+  can SSH into covers an EC2 or GCE instance, a Lambda box, a lab server or
+  your own workstation, with no provider-specific code (3.1).
+- **Starting machines belongs to other tools.** SkyPilot, dstack or a
+  provider's own CLI starts the machine; bridges takes the host.
+- **Providers when users ask.** A provider-specific integration such as RunPod
+  (3.2) waits until people actually request it.
 
 ---
 
@@ -113,6 +129,26 @@ Two things that decide whether it is safe:
 
 **Effort:** ~40 lines.
 
+## 1.4 Publish to PyPI
+
+Installing means cloning and running `pip install -e`. For anyone else to use
+it, `pip install pybridges` has to work, and a release should be one tag push
+rather than a manual upload. The distribution name is already set in
+`pyproject.toml`.
+
+- [x] CI that runs the tests, Docker ones included, on Python 3.10 to 3.14,
+      for every push to `main` and every pull request
+- [x] A workflow that builds and publishes on a version tag, using PyPI's
+      trusted publishing. It runs the tests first and refuses a tag that does
+      not match `bridges/__version__.py`
+- [x] README install instructions switch to `pip install pybridges`
+- [ ] The first release: add the pending publisher on PyPI and a `pypi`
+      environment on GitHub (README, "Releasing"), then push `v0.1.0`
+
+Both workflows are written but have not run on GitHub yet. Locally: the
+package builds, `twine check` passes, the wheel holds only `bridges/`, and
+the suite passes on Python 3.10 and 3.14.
+
 ---
 
 # 2. Cheap, and they prevent real damage
@@ -145,14 +181,22 @@ has been verified by hand.
 
 The targets that would have caught real bugs already:
 
-- [ ] `config.import_root` — module vs package, nesting depth, `src/` layouts.
+- [x] `config.import_root` — module vs package, nesting depth, `src/` layouts.
       The `__init__.py` depth adjustment was wrong on the first attempt
-- [ ] `store` round-trip, atomic replace, skipping directories without a record
-- [ ] `api.stage` — required arguments, missing files, unknown arguments, and
+- [x] `store` round-trip, atomic replace, skipping directories without a record
+- [x] `api.stage` — required arguments, missing files, unknown arguments, and
       that a failure creates no run directory
-- [ ] Image tag stability, and that `platform` changes the tag
-- [ ] One integration test: submit → build → run → artifacts, against a
+- [x] Image tag stability, and that `platform` changes the tag
+- [x] One integration test: submit → build → run → artifacts, against a
       stdlib-only job
+
+Done, in `tests/`, plus coverage for what came after the list was written:
+mirroring (including that `run.json` is uploaded last and only last),
+`defaults()` blocks across threads, CLI flag parsing, provenance's git
+parsing and the runner's argument handling. Two known image tags are pinned,
+so a change to Dockerfile generation that would rebuild everyone's images
+fails a test. Checked by breaking the record-last rule, the package depth fix
+and `defaults()` restoration on purpose: each one fails the suite.
 
 ## 2.4 Move `coerce` out of `core.py`
 
@@ -180,7 +224,7 @@ a dict. No error at decoration, no error at parse; it surfaces as an
 - [ ] Make the fallback honest — rename the kind to `any`, or reject
       unsupported annotations at decoration time
 
-Prerequisite for describing serialization honestly (section 3).
+Prerequisite for describing serialization honestly (section 4).
 
 ## 2.5 Fan out over inputs
 
@@ -197,7 +241,57 @@ capability is there and unused.
 
 ---
 
-# 3. When you actually hit them
+# 3. Run somewhere else
+
+## 3.1 Remote machines over SSH
+
+Every run happens on the machine that calls it. The next step is any machine
+with Docker that you can SSH into: one backend that covers an EC2 or GCE
+instance, a Lambda box, a lab server or your own GPU workstation, with no code
+specific to any provider. You start the machine however you like; bridges takes
+the host.
+
+The mount is the problem again, as it was for remote storage: `/app`, the
+bridges package and `/io` are bind-mounted from the caller's disk, which a
+remote Docker daemon cannot see. So a remote run copies the code, the bridges
+package and the run directory to the host, runs `docker run` there with the
+same mounts, streams its output back over ssh, and copies `/io` back.
+`runner.py`, `call.json`, provenance and mirroring stay as they are.
+
+The image needs no registry: builds already take the Dockerfile on stdin with
+no context, so `ssh host docker build -t TAG -` builds it on the remote host
+directly.
+
+It is also the second implementation the execution seam (`builder.py` plus
+`executor.py`) has never had, so it tests whether that seam is in the right
+place.
+
+- [ ] Choose the host per run, the way `mirror` is chosen: `fn.options(host=)`,
+      `--host`, `BRIDGES_HOST`. Where a job runs is not part of the job
+- [ ] Build on the remote host when its tag is missing there
+- [ ] Copy in, run, copy back; a failed copy-back records the error and keeps
+      whatever arrived
+- [ ] GPU leases are lock files on the local machine, so they do not
+      coordinate runs on a remote one. Start with one run per host at a time
+
+**Effort:** the largest item here; a few hundred lines.
+
+## 3.2 RunPod
+
+A RunPod pod is not a machine with Docker on it: the pod *is* the container,
+started from an image pulled from a registry, and Docker cannot run inside it.
+So RunPod is a variant of 3.1 rather than a use of it:
+
+1. Build the image for `linux/amd64` and push it to a registry
+2. Create a pod through RunPod's API with that image and SSH exposed
+3. Copy in, run `python -m bridges.runner` over ssh, copy `/io` back
+4. Delete the pod in a `finally`: a pod bills until it is deleted
+
+Waits for 3.1, and for users asking for it.
+
+---
+
+# 4. When you actually hit them
 
 - **Secrets.** A job that calls an external API has nowhere to get credentials
   from. Needs injection at container start and, crucially, keeping them out of
@@ -298,16 +392,18 @@ capability is there and unused.
   One trap left for `fn.map` (2.5): threads in a pool do not inherit the
   block, so submit each item through `contextvars.copy_context().run`.
 
-- **Non-Docker execution backend.** Podman, a plain subprocess, or SSH to a
-  bigger machine. The seam exists — `builder.py` plus `executor.py` — but there
-  is no second implementation to prove it is in the right place.
+- **Non-Docker execution backend.** Podman, or a plain subprocess. Running on
+  another machine is 3.1.
 
 ---
 
-# 4. Deliberately not
+# 5. Deliberately not
 
 - **Multi-host scheduling.** Put Ray, Nomad or Kubernetes underneath rather
   than growing this. Do not write a scheduler.
+- **An integration per cloud provider.** SkyPilot and dstack already start GPU
+  machines across RunPod, AWS, GCP and more, with teams behind them. Bridges
+  takes a host (3.1); starting and stopping the machine is their job.
 - **Autoscaling, scale-to-zero, cold-start work.** This is where Modal's real
   engineering investment sits, and it is not worth matching.
 - **A built-in web UI.** An earlier version of this had one. The better answer
@@ -323,13 +419,15 @@ capability is there and unused.
 
 1. ~~`get_run` (1.1)~~ — done
 2. ~~Provenance (1.2)~~ — done
-3. Tests (2.3) — now the next one, and overdue
-4. `coerce` cleanup (2.4) — pairs with the tests, since argument parsing is the
-   surface with no coverage and the one with a known bad error path
+3. ~~Tests (2.3)~~ — done
+4. Publish to PyPI (1.4) — workflows written; waiting on the first release
 5. Resource limits and cancel (2.1, 2.2) — an afternoon, prevents real damage
-6. Caching (1.3) — once there are enough runs for it to pay off
-7. `fn.map` (2.5) — when a batch is slow enough to notice
+6. The rest of 2.4 — an honest answer for unsupported annotations
+7. Caching (1.3) — once there are enough runs for it to pay off
+8. Remote machines over SSH (3.1) — the next large piece
+9. `fn.map` (2.5) — when a batch is slow enough to notice
 
-Nothing in section 3 is scheduled; each waits for a concrete need. The
-`serializer=` entry in particular should not be started before 2.4, which is
-what makes the current behaviour describable.
+Nothing in section 4 is scheduled; each waits for a concrete need. The
+`serializer=` entry in particular should not be started before 2.4 is finished,
+which is what makes the current behaviour describable. RunPod (3.2) waits for
+3.1 and for users asking.

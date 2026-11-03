@@ -8,6 +8,23 @@ reference. There is no job catalog, no directory convention, and no server.
 bridges run mypkg.train:main --epochs 3
 ```
 
+## How we work
+
+I am building this partly to learn it and partly as a public project under my
+name, so I need to be able to explain every design decision in it. Work is
+split by kind; `ROADMAP.md` has the order.
+
+- **Design-heavy items are mine to write**, with you reviewing: resource
+  limits and cancel (2.1, 2.2), the rest of 2.4, caching (1.3), the SSH
+  backend (3.1) and `fn.map` (2.5). Review my design before I
+  write code, then review my diffs: point out problems and explain them rather
+  than handing back corrected code. Give a hint before a snippet, and a snippet
+  only when I ask or am stuck. Do not edit source files for these items.
+- **Mechanical work is yours to do directly**, and I review it like a pull
+  request: packaging and the PyPI release (1.4), CI, tests (including tests for
+  the items I write), docs, README polish and mechanical refactors.
+- When it is unclear which kind a task is, ask.
+
 ## Writing code
 
 Favor simplicity and obviousness over cleverness, and clarity over performance
@@ -84,6 +101,7 @@ so a numpy array comes back as its repr. Return plain types and write real data 
 | `bridges/provenance.py` | what each run ran in, written beside it |
 | `bridges/cli.py` | the command line interface |
 | `bridges/api.py` | the Python interface: `bridges.call`, and `fn.remote` |
+| `tests/` | pytest suite; `pytest -m "not docker"` skips the Docker runs |
 
 Storage and execution are backends. `store.py` is the storage backend and
 `builder.py` + `executor.py` are the execution backend; the core is the decorator,

@@ -93,13 +93,14 @@ mount — here `/app` is `proj/` and `PYTHONPATH` is `/app/src`.
 ## Install
 
 ```bash
-pip install git+https://github.com/hazemessamm/bridges.git
+pip install pybridges              # imported and run as `bridges`
+pip install 'pybridges[s3]'        # plus mirroring; also [gcs], [azure], [hf]
 ```
 
-Requires Python 3.10+ and a working `docker`. Dependencies: none. Everything Bridges imports is standard library, so it
-cannot conflict with your project's pins, and your image needs no Bridges
-install either -- but its base must ship Python 3.10+ too, since Bridges runs
-inside it from the mount.
+Requires Python 3.10+ and a working `docker`. Dependencies: none. Everything
+Bridges imports is standard library, so it cannot conflict with your project's
+pins, and your image needs no Bridges install either -- but its base must ship
+Python 3.10+ too, since Bridges runs inside it from the mount.
 
 ## Commands
 
@@ -364,6 +365,33 @@ two jobs (`fasta_stats`, `kmer_profile`) and two drivers: `pipeline.py` chains
 them from a script, and `hf_mirror.py` mirrors runs to a Hugging Face dataset
 repo, one folder per setting.
 
+## Running the tests
+
+```bash
+pip install -e '.[test]'
+pytest                    # everything; the Docker tests skip without a daemon
+pytest -m "not docker"    # only the fast ones
+```
+
+CI runs the same suite, Docker tests included, on Python 3.10 to 3.14 for every
+push to `main` and every pull request.
+
+## Releasing
+
+Bump `bridges/__version__.py`, commit, then push a matching tag:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` runs the tests, refuses a tag that does not
+match the version, builds, and publishes to PyPI with trusted publishing, so no
+API token is stored anywhere. PyPI has to trust the workflow once, before the
+first release: on pypi.org, under *Publishing*, add a pending publisher for
+project `pybridges`, owner `hazemessamm`, repository `bridges`, workflow
+`release.yml` and environment `pypi`. The GitHub repository also needs an
+environment named `pypi` (Settings → Environments).
+
 ## Layout
 
 | Path | Role |
@@ -378,6 +406,7 @@ repo, one folder per setting.
 | `bridges/provenance.py` | what each run ran in, written beside it |
 | `bridges/cli.py` | the command line |
 | `bridges/api.py` | `bridges.call`, `fn.remote`, `Run` |
+| `tests/` | pytest suite; `tests/jobs.py` holds the jobs the Docker tests run |
 
 Storage and execution are backends: `store.py` is the storage backend,
 `builder.py` and `executor.py` the execution one. The core is the decorator, the

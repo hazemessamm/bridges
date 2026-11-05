@@ -66,6 +66,18 @@ def test_unresolvable_annotation_says_why():
         describe_signature(job)
 
 
+def test_limits_are_kept_on_the_job_and_leave_the_tag_alone():
+    image = bridges.Image(base="python:3.10-slim")
+
+    @bridges.function(image=image, num_gpus=1, cpus=0.5, memory="2g", timeout=60)
+    def job():
+        pass
+
+    assert job.job.resources == {"num_gpus": 1, "cpus": 0.5, "memory": "2g", "timeout": 60}
+    # Limits apply at `docker run`, so they must not change what gets built.
+    assert job.job.image.tag == "bridges/img:468fafec2a0b"
+
+
 def test_negative_gpu_count_is_rejected():
     with pytest.raises(ValueError, match="num_gpus"):
         bridges.function(image=bridges.Image(), num_gpus=-1)

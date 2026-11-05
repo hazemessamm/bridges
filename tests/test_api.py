@@ -11,6 +11,12 @@ def align(reads: bridges.File, references: bridges.Files = None, min_score: int 
     """Never run: only its signature is used."""
 
 
+@pytest.fixture(autouse=True)
+def docker_is_available(monkeypatch):
+    """These tests are about staging; test_executor checks the Docker check."""
+    monkeypatch.setattr(api.executor, "require_docker", lambda: None)
+
+
 @pytest.fixture
 def reads(tmp_path):
     path = tmp_path / "reads.fa"

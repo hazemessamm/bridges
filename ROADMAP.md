@@ -159,10 +159,25 @@ One job exhausting memory currently takes the host and every other run with it.
 Under emulation, where everything is slower and fatter, that is likelier than
 usual.
 
-- [ ] `memory=` and `cpus=` on `@bridges.function`, passed as `--memory` /
+- [x] `memory=` and `cpus=` on `@bridges.function`, passed as `--memory` /
       `--cpus` in `_docker_command`
+- [ ] Per-call overrides in `fn.options`, and CLI flags for them. A CLI flag
+      must not collide with a job parameter of the same name
+- [x] Say why a run was killed. An out-of-memory kill, a timeout and
+      `docker kill` all exit 137 with no message. Containers now run without
+      `--rm`, so `_run_container` can ask Docker (`OOMKilled`) before removing
+      them; a timeout is known from bridges' own timer, since Docker cannot
+      tell it from any other kill. The reason becomes the run's `error`, so
+      `JobFailed` and the CLI show it. A missing or stopped Docker is caught
+      in `api.stage`, after the arguments and before the run is created, so
+      it leaves no run behind
 
-**Effort:** two decorator arguments, two strings in the command.
+Done: both on the decorator, in Docker's own formats (`memory="16g"`,
+`cpus=0.5`), with no limit by default. `Job.resources` holds GPUs, CPUs,
+memory and timeout together, and is what provenance records, so
+`bridges provenance` shows the limits each run had. A Docker test reads the
+container's cgroup files to check the limits really reach the kernel, and
+another checks that a job over its memory limit is killed.
 
 ## 2.2 Cancel a run
 
@@ -392,6 +407,25 @@ Waits for 3.1, and for users asking for it.
   One trap left for `fn.map` (2.5): threads in a pool do not inherit the
   block, so submit each item through `contextvars.copy_context().run`.
 
+- **Recover runs whose bridges process died.** If the process running a run is
+  killed (SIGTERM, `kill -9`, a closed terminal), nothing writes the final
+  status: `run.json` says `running` forever, and the container may keep going
+  past its timeout, since the timer lived in the dead process. The outcome is
+  often still recoverable: the container writes `result.json` or `error.txt`
+  into the run directory, and a stopped container's `State` says how it ended.
+
+  As an explicit `bridges recover`, run by the user, the way `bridges mirror`
+  retries an upload: reads stay reads, nothing gets slower, and it is clear
+  when and why a record changed. It finalizes each dead run from what is on
+  disk and in its stopped container, then removes the container.
+
+  The trap is telling dead from alive. No container in Docker does not mean
+  dead: a run building its image has none for minutes, and another process,
+  such as a service running jobs concurrently, may own the run. So each run
+  would record its owner (process id and host), and `recover` touches only
+  runs whose owner is gone from this host. If stale statuses become a
+  nuisance, `bridges runs` can hint at `recover` without changing anything.
+
 - **Non-Docker execution backend.** Podman, or a plain subprocess. Running on
   another machine is 3.1.
 
@@ -420,7 +454,8 @@ Waits for 3.1, and for users asking for it.
 1. ~~`get_run` (1.1)~~ — done
 2. ~~Provenance (1.2)~~ — done
 3. ~~Tests (2.3)~~ — done
-4. Publish to PyPI (1.4) — workflows written; waiting on the first release
+4. Publish to PyPI (1.4) — workflows written and CI green; the first release
+   waits until the repository is public, since a release publishes the source
 5. Resource limits and cancel (2.1, 2.2) — an afternoon, prevents real damage
 6. The rest of 2.4 — an honest answer for unsupported annotations
 7. Caching (1.3) — once there are enough runs for it to pay off

@@ -159,9 +159,21 @@ class Job:
     name: str
     image: Image
     num_gpus: int | None
+    memory: str | None
+    cpus: float | None
     timeout: int
     params: list
     fn: typing.Callable = field(repr=False, default=None)
+
+    @property
+    def resources(self) -> dict:
+        """The limits a run gets, as provenance records them."""
+        return {
+            "num_gpus": self.num_gpus,
+            "cpus": self.cpus,
+            "memory": self.memory,
+            "timeout": self.timeout,
+        }
 
 
 @dataclass(frozen=True)
@@ -185,15 +197,18 @@ class Options:
 def function(
     image: Image,
     num_gpus: int | None = None,
+    memory: str | None = None,
+    cpus: float | None = None,
     timeout: int = 3600,
     name: str | None = None,
 ):
     """Mark a function as runnable in a container.
 
-    Attaches the resolved spec to the function as ``fn.job``, which is all a
-    run needs: importing ``module:function`` yields the image, the resource
-    requests and the parameter schema together. There is no registry and
-    nothing to discover.
+        @bridges.function(image=image, num_gpus=1, cpus=4, memory="16g")
+
+    ``memory`` and ``cpus`` take what ``docker run --memory`` and ``--cpus``
+    take; left out, the run has no limit. Attaches the resolved spec to the
+    function as ``fn.job``, so importing ``module:function`` is all a run needs.
     """
     # Checked here, at import, rather than at lease time: a negative count
     # never satisfies the lease's "got enough" test and would take every GPU.
@@ -207,6 +222,8 @@ def function(
             name=name or fn.__name__.replace("_", " ").title(),
             image=image,
             num_gpus=num_gpus,
+            memory=memory,
+            cpus=cpus,
             timeout=timeout,
             params=describe_signature(fn),
             fn=fn,

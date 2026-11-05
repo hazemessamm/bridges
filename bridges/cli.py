@@ -78,6 +78,8 @@ def cmd_show(args) -> None:
     if job.image.platform:
         print(f"  platform {job.image.platform}")
     print(f"  gpus    {job.num_gpus or 'none'}")
+    print(f"  cpus    {job.cpus or 'no limit'}")
+    print(f"  memory  {job.memory or 'no limit'}")
     print(f"  timeout {job.timeout}s")
     print("  inputs:")
     for p in job.params:
@@ -131,8 +133,10 @@ def cmd_provenance(args) -> None:
     else:
         field("commit", "not a git checkout")
     resources = record["resources"]
-    # Runs recorded before the rename stored a GPU type under "gpu".
+    # Older runs stored a GPU type under "gpu", and had no cpus or memory limits.
     field("gpus", resources.get("num_gpus") or resources.get("gpu") or "none")
+    field("cpus", resources.get("cpus") or "no limit")
+    field("memory", resources.get("memory") or "no limit")
     field("timeout", f"{resources['timeout']}s")
     print("\n  Dockerfile:")
     for line in image["dockerfile"].splitlines():
@@ -186,7 +190,7 @@ def cmd_run(args, extra: list) -> None:
     except api.ArgumentError as exc:
         # Name the flag the user would type, not the parameter behind it.
         sys.exit(exc.render(_flag(exc.param)))
-    except (ValueError, FileNotFoundError, TypeError) as exc:
+    except (ValueError, FileNotFoundError, TypeError, RuntimeError) as exc:
         sys.exit(str(exc))
 
     print(f"[bridges] run {run_id}")

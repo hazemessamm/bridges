@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -41,6 +42,13 @@ _MAX_ERROR_CHARS = 4000
 # uses dist-packages; everything else uses site-packages.
 _SITE_DIRS = ("site-packages", "dist-packages")
 
+
+def require_docker() -> None:
+    """Raise with a clear message if Docker is missing or its daemon is down."""
+    if shutil.which("docker") is None:
+        raise RuntimeError("docker is not installed: there is no `docker` on PATH")
+    if subprocess.run(["docker", "version"], capture_output=True).returncode != 0:
+        raise RuntimeError("cannot reach the Docker daemon; is Docker running?")
 
 
 def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
@@ -72,7 +80,7 @@ def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
         path_entries.insert(0, "/bridges")
 
     cmd = [
-        "docker", "run", "--rm",
+        "docker", "run",
         "--name", f"bridges-{run_id}",
         "-v", f"{app}:/app:ro",
         "-v", f"{io_dir}:/io",
@@ -90,31 +98,66 @@ def _docker_command(job: Job, run_id: str, gpu_ids: list[str]) -> list:
         # --gpus parses its value as CSV, so a device list needs literal quotes
         # or docker splits it at the comma. There is no shell here.
         cmd += ["--gpus", f'"device={",".join(gpu_ids)}"']
+    if job.cpus:
+        cmd += [f"--cpus={job.cpus}"]
+    if job.memory:
+        cmd += [f"--memory={job.memory}"]
+
     cmd += [job.image.tag, "python", "-m", "bridges.runner", job.ref]
     return cmd
 
 
-def _run_container(cmd: list, run_id: str, timeout: int, log) -> int:
+def _why_killed(job: Job, run_id: str, timed_out: bool) -> str:
+    """Why a container that exited 137 (128 + SIGKILL) was killed.
+
+    The job itself gets no chance to say, so this asks the timeout timer, then
+    Docker. Docker cannot tell a timeout from any other `docker kill`.
+    """
+    if timed_out:
+        return f"timed out after {job.timeout}s"
+    inspect = subprocess.run(
+        ["docker", "inspect", "--format", "{{.State.OOMKilled}}", f"bridges-{run_id}"],
+        capture_output=True, text=True,
+    )
+    if inspect.stdout.strip() == "true":
+        limit = f" (limit {job.memory})" if job.memory else ""
+        return f"ran out of memory{limit}"
+    return "killed from outside bridges, e.g. by docker kill"
+
+
+def _run_container(cmd: list, job: Job, run_id: str, log) -> tuple[int, str | None]:
     """Run a container to completion, relaying its output line by line.
 
-    Killed by name once ``timeout`` seconds pass; returns the exit code.
+    Killed by name once the job's timeout passes, and removed once it exits.
+    Returns the exit code, and why the container was killed if it was.
     """
+    name = f"bridges-{run_id}"
     proc = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
 
-    def _kill_on_timeout():
-        subprocess.run(["docker", "kill", f"bridges-{run_id}"],
+    timed_out = threading.Event()
+
+    def kill_on_timeout():
+        # Set before the kill, so it is recorded before the container can exit.
+        timed_out.set()
+        subprocess.run(["docker", "kill", name],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    timer = threading.Timer(timeout, _kill_on_timeout)
+    timer = threading.Timer(job.timeout, kill_on_timeout)
     timer.start()
     try:
         for line in proc.stdout:
             log(line.rstrip("\n"))
-        return proc.wait()
+        code = proc.wait()
+        return code, _why_killed(job, run_id, timed_out.is_set()) if code == 137 else None
     finally:
         timer.cancel()
+        # `docker run` has no --rm, so the container survives long enough to be
+        # inspected. --force, so one still running because something here failed
+        # does not outlive its run.
+        subprocess.run(["docker", "rm", "--force", name],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 @contextmanager
@@ -186,10 +229,13 @@ def _execute(job: Job, run_id: str, echo: bool, mirror_url: str | None) -> None:
             # shlex.join, not ' '.join: the line has to stay copy-pasteable,
             # and the --gpus value carries quotes a shell would otherwise eat.
             event(f"$ {shlex.join(cmd)}")
-            code = _run_container(cmd, run_id, job.timeout, log)
+            code, kill_reason = _run_container(cmd, job, run_id, log)
+            if kill_reason:
+                event(f"container killed: {kill_reason}")
 
+            # A killed job had no chance to write error.txt, so say why instead.
             err_file = store.run_dir(run_id) / "error.txt"
-            error = err_file.read_text()[-_MAX_ERROR_CHARS:] if err_file.exists() else None
+            error = err_file.read_text()[-_MAX_ERROR_CHARS:] if err_file.exists() else kill_reason
 
             logger.info("run=%s finished exit=%s", run_id, code)
             store.update(

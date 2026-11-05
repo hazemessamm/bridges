@@ -167,8 +167,8 @@ def stage(job: Job, values: dict) -> tuple:
     path or a list of paths. Returns ``(run_id, arguments)``, with file paths
     rewritten relative to the run directory, as runner.py expects.
 
-    Arguments are checked before the run is created, so a bad one leaves no
-    orphaned run directory behind.
+    Arguments, then Docker, are checked before the run is created, so neither
+    a bad argument nor a stopped Docker leaves an orphaned run directory.
     """
     known = {p["name"] for p in job.params}
     unknown = set(values) - known
@@ -188,6 +188,7 @@ def stage(job: Job, values: dict) -> tuple:
         if kind in ("file", "files"):
             sources[name] = _resolve_files(name, kind, value)
 
+    executor.require_docker()
     run_id = store.create(job.ref, {})
     run_root = store.run_dir(run_id)
 

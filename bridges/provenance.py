@@ -103,7 +103,7 @@ def describe(job: Job) -> dict:
             "import_root": str(config.import_root(job.ref)),
             "git": _git(mount_root),
         },
-        "resources": {"num_gpus": job.num_gpus, "timeout": job.timeout},
+        "resources": job.resources,
     }
 
 

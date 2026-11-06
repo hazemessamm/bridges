@@ -8,6 +8,7 @@ import time
 import pytest
 
 import bridges
+from bridges import store
 from tests.jobs import explode, hog, limits, slow, word_count
 
 
@@ -41,6 +42,16 @@ def test_remote_raises_with_the_job_error():
         explode.remote(reason="kaboom")
 
 
+def test_only_a_successful_run_is_cached_by_its_key(tmp_path):
+    text = tmp_path / "text.txt"
+    text.write_text("a b b\n")
+    ok = bridges.call(word_count, {"text": text}, cache=True)
+    failed = bridges.call(explode, {}, cache=True)
+
+    assert store.find_cached(store.get(ok.run_id)["cache_key"]) == ok.run_id
+    assert store.find_cached(store.get(failed.run_id)["cache_key"]) is None
+
+
 def test_limits_reach_the_container():
     # cgroup v2: cpu.max is "<quota> <period>", so half a CPU is half the period.
     assert limits.remote() == {"cpu.max": "50000 100000", "memory.max": str(256 * 1024 * 1024)}
@@ -57,7 +68,7 @@ def test_a_job_over_its_memory_limit_is_killed():
     assert run.status == "failed"
     # 128 + SIGKILL: the kernel killed it, so the job itself reported nothing.
     assert run.exit_code == 137
-    assert run.error == "ran out of memory (limit 64m)"
+    assert run.error.startswith("ran out of memory (limit 64m)")
     assert not container_exists(run.run_id)
 
 
@@ -92,3 +103,23 @@ def test_a_container_killed_from_outside():
 
     assert runs[0].exit_code == 137
     assert runs[0].error == "killed from outside bridges, e.g. by docker kill"
+
+
+def test_a_second_identical_call_returns_the_first_run(tmp_path):
+    text = tmp_path / "text.txt"
+    text.write_text("a b b\n")
+    first = bridges.call(word_count, {"text": text}, cache=True)
+    second = bridges.call(word_count, {"text": text}, cache=True)
+
+    assert second.run_id == first.run_id
+    assert second.result == first.result
+    assert [run.run_id for run in bridges.recent_runs()] == [first.run_id]
+
+
+def test_without_cache_an_identical_call_runs_again(tmp_path):
+    text = tmp_path / "text.txt"
+    text.write_text("a b b\n")
+    first = bridges.call(word_count, {"text": text})
+    second = bridges.call(word_count, {"text": text})
+    assert second.run_id != first.run_id
+    assert "cache_key" not in store.get(second.run_id)

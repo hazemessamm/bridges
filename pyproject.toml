@@ -10,7 +10,7 @@ name = "pybridges"
 dynamic = ["version"]
 description = "Run a decorated Python function inside a container."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "Hazem Essam" }]
 keywords = ["docker", "container", "jobs", "reproducibility"]

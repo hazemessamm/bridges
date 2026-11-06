@@ -123,9 +123,43 @@ Two things that decide whether it is safe:
 - **Hashing inputs is not free.** Default to size plus mtime, with full content
   hashing available for when that is not good enough.
 
-- [ ] Compute and store a cache key per run
+- [x] Compute and store a cache key per run: `caching.key()`, recorded as
+      `cache_key` in `run.json` by `stage()`. Covers the ref, the image tag,
+      the arguments with defaults filled in, and file arguments by name and
+      content hash. Not yet the code, so nothing looks keys up
+- [x] Read each input file only when it changes, the way git does:
+      `runs/.file-hashes.json` remembers each file's size, modification time
+      and checksum. Concurrent writers can lose an update, which only means
+      that file is read again next time. A file changed in the last 2 seconds
+      is not remembered, git's fix for two writes within one timestamp tick
+      (FAT and exFAT store times in 2-second steps). Still exposed: a tool
+      that deliberately restores an old modification time over new contents
+      of the same size, as `make` is
+- [x] An index from key to run: `runs/.cache/<key>.json`, one file per key,
+      written by `store.cache_run()` only when a run succeeds and read by
+      `store.find_cached()`, which returns a run id and treats a run deleted since
+      as a miss. One file per key means concurrent successes never write the
+      same file, and the layout carries over to object storage unchanged
+- [x] Put the code in the key: every `.py` file under the job's import root,
+      by relative path and content hash, through the same file-hash record.
+      Hashing the function alone (`__code__.co_code`) was ruled out: it misses
+      string literals, module constants and helper modules, and differs
+      between Python versions. Hidden directories and virtual environments
+      (anything holding a `pyvenv.cfg`) are skipped. Files a job reads that
+      are not `.py` must be passed as `bridges.File`, or caching it is unsafe
+- [ ] Look keys up in `stage()`, before the run is created, returning the
+      cached run on a hit; and only hash input files for jobs with
+      `cache=True`, since a file seen for the first time is still read in full
 - [ ] `cache=True` on the decorator; `--no-cache` to force a real run
 - [ ] Say in the log when a result was served from cache, and from which run
+
+**Scope of the first version:** look up the local runs directory only, assuming
+runs are never deleted. Two choices keep it extensible: a key with no
+machine-specific parts (no absolute paths), so a run made on another machine
+can match later; and every lookup going through one function in `store.py`,
+so it can later also consult the mirror. The key's hard part is the code:
+it is mounted, not baked into the image, so editing a job does not change the
+image tag, and the key needs something else to stand for it.
 
 **Effort:** ~40 lines.
 
@@ -136,7 +170,7 @@ it, `pip install pybridges` has to work, and a release should be one tag push
 rather than a manual upload. The distribution name is already set in
 `pyproject.toml`.
 
-- [x] CI that runs the tests, Docker ones included, on Python 3.10 to 3.14,
+- [x] CI that runs the tests, Docker ones included, on Python 3.11 to 3.14,
       for every push to `main` and every pull request
 - [x] A workflow that builds and publishes on a version tag, using PyPI's
       trusted publishing. It runs the tests first and refuses a tag that does
@@ -188,6 +222,14 @@ path already kills by name. It just is not exposed.
 - [ ] `bridges cancel <run_id>`
 - [ ] A `Run.cancel()` for the API path
 - [ ] Record the outcome as `cancelled`, distinct from `failed`
+- [ ] Ctrl+C on `bridges run` leaves the run `running` forever: the container
+      is removed, but `KeyboardInterrupt` is not an `Exception`, so `_execute`
+      never records a final status
+
+In a terminal, Ctrl+C and `docker kill` already stop a run, so the command
+itself waits for a concrete need, such as a stop button in a service, where
+another request has to stop a run that is already executing. The Ctrl+C gap is
+the part worth fixing first.
 
 ## 2.3 Tests
 
@@ -396,6 +438,17 @@ Waits for 3.1, and for users asking for it.
   version of `store.py` over the same layout -- and `store.recent` already
   skips directories with no `run.json`, which is exactly what a partial upload
   leaves.
+
+  It also unlocks retention: a server that deletes local runs after N days,
+  keeping the mirror as where runs live. Build it in this order:
+  1. Caching, with a machine-independent key (1.3)
+  2. Fetching a run back from the mirror when it is not on local disk, at the
+     store level, so every reader keeps working
+  3. `bridges prune --older-than 7d`, deleting only runs whose mirror copy is
+     confirmed (`mirror` set, no `mirror_error`)
+
+  A cache lookup in the mirror should be one request, not a listing: a small
+  file in the mirror named after the cache key, pointing to its run.
 
 - **Block-scoped defaults** — done: `with bridges.defaults(mirror=...)`, for
   sending different groups of runs to different places. It sits between

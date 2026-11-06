@@ -122,6 +122,10 @@ def _why_killed(job: Job, run_id: str, timed_out: bool) -> str:
     if inspect.stdout.strip() == "true":
         limit = f" (limit {job.memory})" if job.memory else ""
         return f"ran out of memory{limit}"
+    # Docker does not always record an out-of-memory kill (seen on CI's Linux
+    # runners), so with a memory limit set, that stays the first suspect.
+    if job.memory:
+        return f"ran out of memory (limit {job.memory}), or was stopped by docker kill"
     return "killed from outside bridges, e.g. by docker kill"
 
 
@@ -245,6 +249,10 @@ def _execute(job: Job, run_id: str, echo: bool, mirror_url: str | None) -> None:
                 error=error,
                 finished_at=time.time(),
             )
+            # Only successes go in the index, so it never points at a failure.
+            cache_key = store.get(run_id).get("cache_key", None)
+            if code == 0 and cache_key:
+                store.cache_run(cache_key, run_id)
     except Exception as exc:  # build failure, docker missing, ...
         # logger.exception keeps the traceback, which str(exc) throws away.
         logger.exception("run=%s failed: %s", run_id, exc)

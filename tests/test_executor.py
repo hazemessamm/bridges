@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 import bridges
-from bridges import config, executor
+from bridges import config, executor, store
 from examples.fasta_stats import fasta_stats
 
 needs_docker_command = pytest.mark.skipif(
@@ -52,8 +52,18 @@ def test_no_run_is_created_while_the_daemon_is_down(monkeypatch, tmp_path):
 
     with pytest.raises(RuntimeError, match="is Docker running"):
         bridges.call(fasta_stats, {"fasta": fasta})
-    assert not config.runs_dir().exists()
+    assert store.recent() == []
 
 
 def test_a_timeout_is_named_without_asking_docker():
     assert executor._why_killed(fasta_stats.job, "abc123", timed_out=True) == "timed out after 300s"
+
+
+@needs_docker_command
+def test_an_unconfirmed_kill_names_the_likely_cause():
+    # No such container, so Docker confirms nothing: the case CI hits.
+    with_limit = replace(fasta_stats.job, memory="64m")
+    assert (executor._why_killed(with_limit, "no-such-run", timed_out=False)
+            == "ran out of memory (limit 64m), or was stopped by docker kill")
+    assert (executor._why_killed(fasta_stats.job, "no-such-run", timed_out=False)
+            == "killed from outside bridges, e.g. by docker kill")

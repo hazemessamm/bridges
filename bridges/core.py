@@ -185,13 +185,14 @@ class Options:
 
     fn: typing.Callable
     mirror: str | None = None
+    cache: bool = False
 
     def remote(self, **kwargs):
         """Run the function in its container and return what it returned."""
         # Imported here: this module is loaded inside every container.
         from bridges.api import call
 
-        return call(self.fn, kwargs, check=True, mirror=self.mirror).result
+        return call(self.fn, kwargs, check=True, mirror=self.mirror, cache=self.cache).result
 
 
 def function(
@@ -230,8 +231,8 @@ def function(
         )
         fn.job = job
 
-        def options(*, mirror: str | None = None) -> Options:
-            return Options(fn, mirror=mirror)
+        def options(*, mirror: str | None = None, cache: bool = False) -> Options:
+            return Options(fn, mirror=mirror, cache=cache)
 
         fn.options = options
         # Not __call__: runner.py calls fn(**kwargs) inside the container, so

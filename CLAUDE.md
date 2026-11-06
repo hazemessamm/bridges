@@ -96,6 +96,7 @@ so a numpy array comes back as its repr. Return plain types and write real data 
 | `bridges/builder.py` | generates the Dockerfile and builds it |
 | `bridges/executor.py` | assembles `docker run`, streams logs, enforces timeout |
 | `bridges/store.py` | run directories and their `run.json` records |
+| `bridges/caching.py` | cache keys; machine-independent, so runs can match across hosts |
 | `bridges/mirror.py` | copies finished runs to any fsspec URL; host-side only |
 | `bridges/config.py` | mount root derivation and paths |
 | `bridges/provenance.py` | what each run ran in, written beside it |

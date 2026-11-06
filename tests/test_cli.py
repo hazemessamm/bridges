@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from bridges import cli, config, provenance, store
+from bridges import api, cli, config, executor, provenance, store
 from examples.fasta_stats import fasta_stats
 
 
@@ -41,7 +41,7 @@ def run_cli(monkeypatch, *argv):
 def test_a_bad_flag_value_is_a_usage_error(monkeypatch, capsys, job, flags, message):
     assert run_cli(monkeypatch, "run", job, *flags) == 2
     assert message in capsys.readouterr().err
-    assert not config.runs_dir().exists()
+    assert store.recent() == []
 
 
 def test_a_missing_required_flag_is_named_as_a_flag(monkeypatch):
@@ -55,7 +55,7 @@ def test_run_with_the_daemon_down_says_so_and_creates_nothing(monkeypatch):
     code = run_cli(monkeypatch, "run", "examples.fasta_stats:fasta_stats",
                    "--fasta", "examples/sample.fa")
     assert code == "cannot reach the Docker daemon; is Docker running?"
-    assert not config.runs_dir().exists()
+    assert store.recent() == []
 
 
 def test_logs_of_an_unknown_run(monkeypatch):
@@ -96,3 +96,24 @@ def test_provenance_of_a_run_recorded_before_limits_existed(monkeypatch, capsys)
     assert shown(output, "cpus") == "no limit"
     assert shown(output, "memory") == "no limit"
     assert shown(output, "timeout") == "600s"
+
+
+def test_run_of_a_cached_job_says_so_and_needs_no_docker(monkeypatch, capsys):
+    monkeypatch.setattr(executor, "require_docker", lambda: None)
+    run_id, _, _ = api.stage(fasta_stats.job, {"fasta": "examples/sample.fa"}, cache=True)
+    store.update(run_id, status="succeeded")
+    store.cache_run(store.get(run_id)["cache_key"], run_id)
+    (store.run_dir(run_id) / "result.json").write_text('{"alpha_1": {"length": 38}}')
+
+    def docker_down():
+        raise RuntimeError("cannot reach the Docker daemon; is Docker running?")
+
+    monkeypatch.setattr(executor, "require_docker", docker_down)
+    # --cache is global, so it goes before `run`, like --mirror.
+    code = run_cli(monkeypatch, "--cache", "run", "examples.fasta_stats:fasta_stats",
+                   "--fasta", "examples/sample.fa")
+
+    output = capsys.readouterr().out
+    assert code == 0
+    assert f"[bridges] cached: run {run_id} from " in output
+    assert '"alpha_1"' in output

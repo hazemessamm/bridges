@@ -97,10 +97,10 @@ pip install pybridges              # imported and run as `bridges`
 pip install 'pybridges[s3]'        # plus mirroring; also [gcs], [azure], [hf]
 ```
 
-Requires Python 3.10+ and a working `docker`. Dependencies: none. Everything
+Requires Python 3.11+ and a working `docker`. Dependencies: none. Everything
 Bridges imports is standard library, so it cannot conflict with your project's
 pins, and your image needs no Bridges install either -- but its base must ship
-Python 3.10+ too, since Bridges runs inside it from the mount.
+Python 3.10 or newer, since Bridges runs inside it from the mount.
 
 ## Commands
 
@@ -280,7 +280,9 @@ changing one does not rebuild the image. Each run records the limits it had, in
 A job that is killed gets no chance to report anything, so Bridges says why
 instead. The run fails with exit code 137 and an error of `ran out of memory
 (limit 16g)`, `timed out after 3600s`, or `killed from outside bridges, e.g. by
-docker kill`, which is also what `JobFailed` shows.
+docker kill`, which is also what `JobFailed` shows. Docker does not always
+confirm an out-of-memory kill, so with a memory limit set, an unconfirmed kill
+reads `ran out of memory (limit 16g), or was stopped by docker kill`.
 
 Each container is removed once its run is recorded. If Bridges itself is
 killed mid-run, the container is left behind;
@@ -393,7 +395,7 @@ pytest                    # everything; the Docker tests skip without a daemon
 pytest -m "not docker"    # only the fast ones
 ```
 
-CI runs the same suite, Docker tests included, on Python 3.10 to 3.14 for every
+CI runs the same suite, Docker tests included, on Python 3.11 to 3.14 for every
 push to `main` and every pull request.
 
 ## Releasing
@@ -421,6 +423,7 @@ environment named `pypi` (Settings → Environments).
 | `bridges/builder.py` | generates the Dockerfile and builds it |
 | `bridges/executor.py` | assembles `docker run`, streams logs, enforces timeout |
 | `bridges/store.py` | run directories and their `run.json` records |
+| `bridges/caching.py` | the cache key: a hash of everything a result depends on |
 | `bridges/mirror.py` | copies finished runs to any fsspec URL |
 | `bridges/config.py` | mount root derivation and paths |
 | `bridges/provenance.py` | what each run ran in, written beside it |

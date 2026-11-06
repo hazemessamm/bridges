@@ -1,3 +1,5 @@
+import shutil
+
 from bridges import config, store
 
 
@@ -59,3 +61,40 @@ def test_append_log_writes_one_line_per_call():
     store.append_log(run_id, "first\n")
     store.append_log(run_id, "second")
     assert (store.run_dir(run_id) / "log.txt").read_text() == "first\nsecond\n"
+
+
+def test_create_keeps_its_own_id_and_records_the_cache_key():
+    first = store.create("pkg.mod:fn", {}, cache_key="abc")
+    second = store.create("pkg.mod:fn", {}, cache_key="abc")
+    assert first != second
+    assert store.get(first)["cache_key"] == "abc"
+
+
+def test_the_latest_success_is_found_by_its_key():
+    older = store.create("pkg.mod:fn", {}, cache_key="abc")
+    newer = store.create("pkg.mod:fn", {}, cache_key="abc")
+    for run_id in (older, newer):
+        store.update(run_id, status="succeeded")
+        store.cache_run("abc", run_id)
+    assert store.find_cached("abc") == newer
+
+
+def test_an_unknown_key_is_a_miss():
+    assert store.find_cached("never-seen") is None
+
+
+def test_a_run_deleted_after_it_was_cached_is_a_miss():
+    run_id = store.create("pkg.mod:fn", {}, cache_key="abc")
+    store.update(run_id, status="succeeded")
+    store.cache_run("abc", run_id)
+    assert store.find_cached("abc") == run_id
+
+    shutil.rmtree(store.run_dir(run_id))
+    assert store.find_cached("abc") is None
+
+
+def test_the_index_does_not_show_up_as_a_run():
+    run_id = store.create("pkg.mod:fn", {}, cache_key="abc")
+    store.update(run_id, status="succeeded")
+    store.cache_run("abc", run_id)
+    assert [record["id"] for record in store.recent()] == [run_id]

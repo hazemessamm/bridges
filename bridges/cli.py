@@ -186,15 +186,19 @@ def cmd_run(args, extra: list) -> None:
     values = {name: value for name, value in parsed.items() if value is not None}
 
     try:
-        run_id, arguments = api.stage(job, values)
+        run_id, arguments, from_cache = api.stage(job, values, cache=args.cache)
     except api.ArgumentError as exc:
         # Name the flag the user would type, not the parameter behind it.
         sys.exit(exc.render(_flag(exc.param)))
     except (ValueError, FileNotFoundError, TypeError, RuntimeError) as exc:
         sys.exit(str(exc))
 
-    print(f"[bridges] run {run_id}")
-    executor.run_sync(job, arguments, run_id=run_id, echo=True)
+    if from_cache:
+        created = datetime.fromtimestamp(api.get_run(run_id).created_at)
+        print(f"[bridges] cached: run {run_id} from {created:%Y-%m-%d %H:%M}")
+    else:
+        print(f"[bridges] run {run_id}")
+        executor.run_sync(job, arguments, run_id=run_id, echo=True)
 
     run = api.get_run(run_id)
     result_path = run.directory / "result.json"
@@ -235,6 +239,8 @@ def main() -> None:
     parser.add_argument("--mirror", metavar="URL",
                         help="copy each finished run here: s3://, gs://, hf://, "
                              "or a path (env: BRIDGES_MIRROR)")
+
+    parser.add_argument("--cache", action="store_true")
 
     sub = parser.add_subparsers(dest="command", required=True)
 

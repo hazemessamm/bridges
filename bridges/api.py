@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from bridges import executor, provenance, store
+from bridges import caching, executor, provenance, store
 from bridges.core import Job
 
 
@@ -160,16 +160,21 @@ def _resolve_files(name: str, kind: str, value) -> list:
     return paths
 
 
-def stage(job: Job, values: dict) -> tuple:
-    """Validate arguments, create a run, and copy file arguments into it.
+def stage(job: Job, values: dict, cache: bool = False) -> tuple[str, dict | None, bool]:
+    """Validate arguments, then return a cached run or create a new one.
 
     ``values`` maps parameter names to Python values; a file parameter takes a
-    path or a list of paths. Returns ``(run_id, arguments)``, with file paths
-    rewritten relative to the run directory, as runner.py expects.
+    path or a list of paths. Returns ``(run_id, arguments, from_cache)``:
 
-    Arguments, then Docker, are checked before the run is created, so neither
-    a bad argument nor a stopped Docker leaves an orphaned run directory.
+        hit:   (the cached run's id, None, True)    nothing is created
+        miss:  (a new run's id, arguments, False)   file paths rewritten
+               relative to the run directory, as runner.py expects
+
+    A hit needs no Docker, since its result is already on disk. Otherwise
+    Docker is checked before the run is created, so neither a bad argument nor
+    a stopped Docker leaves an orphaned run directory.
     """
+
     known = {p["name"] for p in job.params}
     unknown = set(values) - known
     if unknown:
@@ -188,8 +193,15 @@ def stage(job: Job, values: dict) -> tuple:
         if kind in ("file", "files"):
             sources[name] = _resolve_files(name, kind, value)
 
+
+    if cache:
+        cache_key = caching.key(job, values, sources)
+        cached_run_id = store.find_cached(cache_key)
+        if cached_run_id is not None:
+            return cached_run_id, None, True
+
     executor.require_docker()
-    run_id = store.create(job.ref, {})
+    run_id = store.create(job.ref, {}, cache_key=cache_key if cache else None)
     run_root = store.run_dir(run_id)
 
     arguments = {}
@@ -211,7 +223,7 @@ def stage(job: Job, values: dict) -> tuple:
         else:
             arguments[name] = value
 
-    return run_id, arguments
+    return run_id, arguments, False
 
 
 def _run_from(record: dict) -> Run:
@@ -247,7 +259,7 @@ def recent_runs(limit: int = 50) -> list:
 
 
 def call(fn, arguments: dict | None = None, *, echo: bool = False,
-         check: bool = False, mirror: str | None = None) -> Run:
+         check: bool = False, mirror: str | None = None, cache: bool = False) -> Run:
     """Run a job in its container and return the finished :class:`Run`.
 
     ``fn`` is a decorated function, a Job, or a ``module:function`` string.
@@ -258,9 +270,10 @@ def call(fn, arguments: dict | None = None, *, echo: bool = False,
     set by configure() or BRIDGES_MIRROR.
     """
     job = _job_of(fn)
-    run_id, staged = stage(job, arguments or {})
-    executor.run_sync(job, staged, run_id=run_id, echo=echo, mirror_url=mirror)
-
+    run_id, staged, from_cache = stage(job, arguments or {}, cache=cache)
+    print(from_cache)
+    if not from_cache:
+        executor.run_sync(job, staged, run_id=run_id, echo=echo, mirror_url=mirror)
     run = get_run(run_id)
     if check and not run.ok:
         raise JobFailed(run)

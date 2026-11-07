@@ -1,3 +1,5 @@
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -67,6 +69,21 @@ def test_unknown_argument(reads):
 def test_two_files_for_a_single_file_parameter(reads):
     with pytest.raises(api.ArgumentError, match="takes one file, got 2"):
         api.stage(align.job, {"reads": [reads, reads]})
+    assert no_run_was_created()
+
+
+def test_remote_refuses_a_job_with_no_file_to_import(monkeypatch):
+    # A REPL, notebook or `python -c`: __main__ has no spec and no file.
+    monkeypatch.setitem(sys.modules, "__main__", types.ModuleType("__main__"))
+
+    def add(a: int, b: int):
+        return a + b
+
+    add.__module__ = "__main__"
+    add = bridges.function(image=bridges.Image())(add)
+
+    with pytest.raises(RuntimeError, match="no file for the container to import"):
+        add.remote(a=1, b=2)
     assert no_run_was_created()
 
 

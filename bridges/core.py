@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import sys
 import types
 import typing
 from dataclasses import dataclass, field, replace
@@ -195,6 +196,26 @@ class Options:
         return call(self.fn, kwargs, check=True, mirror=self.mirror, cache=self.cache).result
 
 
+def _module_name(fn) -> str:
+    """The name a container can import ``fn``'s module by.
+
+    The file Python was asked to run is loaded as ``__main__``, which inside
+    the container names the runner instead. ``python -m pkg.mod`` keeps the
+    real name on ``__spec__``; ``python pkg/mod.py`` puts ``pkg/`` on
+    sys.path, so the file's own name imports. A REPL, notebook or
+    ``python -c`` has neither and stays ``__main__``: ``fn(...)`` still works,
+    and ``.remote()`` refuses it.
+    """
+    if fn.__module__ != "__main__":
+        return fn.__module__
+    main = sys.modules["__main__"]
+    if main.__spec__ is not None:
+        return main.__spec__.name
+    if getattr(main, "__file__", None):
+        return Path(main.__file__).stem
+    return "__main__"
+
+
 def function(
     image: Image,
     num_gpus: int | None = None,
@@ -217,7 +238,7 @@ def function(
         raise ValueError(f"num_gpus must be 0 or more, got {num_gpus}")
 
     def decorator(fn):
-        ref = f"{fn.__module__}:{fn.__qualname__}"
+        ref = f"{_module_name(fn)}:{fn.__qualname__}"
         job = Job(
             ref=ref,
             name=name or fn.__name__.replace("_", " ").title(),

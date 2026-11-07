@@ -174,6 +174,14 @@ def stage(job: Job, values: dict, cache: bool = False) -> tuple[str, dict | None
     Docker is checked before the run is created, so neither a bad argument nor
     a stopped Docker leaves an orphaned run directory.
     """
+    # Checked first: the cache key and the executor both import job.ref, and
+    # "__main__" there is not the user's module. See core._module_name.
+    if job.ref.startswith("__main__:"):
+        raise RuntimeError(
+            f"cannot run {job.ref} in a container: it is defined in a REPL, "
+            f"notebook or `python -c`, so there is no file for the container "
+            f"to import it from. Move it into a .py file."
+        )
 
     known = {p["name"] for p in job.params}
     unknown = set(values) - known
@@ -271,7 +279,6 @@ def call(fn, arguments: dict | None = None, *, echo: bool = False,
     """
     job = _job_of(fn)
     run_id, staged, from_cache = stage(job, arguments or {}, cache=cache)
-    print(from_cache)
     if not from_cache:
         executor.run_sync(job, staged, run_id=run_id, echo=echo, mirror_url=mirror)
     run = get_run(run_id)

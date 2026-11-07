@@ -51,4 +51,5 @@ def fasta_stats(fasta: bridges.File, min_length: int = 0):
 
 
 if __name__ == "__main__":
-    output = fasta_stats.remote(fasta="examples/sample.fa", min_length=3)
+    output = fasta_stats.options(cache=True).remote(fasta="examples/sample.fa", min_length=3)
+    print(output)

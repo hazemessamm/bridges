@@ -220,5 +220,6 @@ __marimo__/
 # bridges run state
 runs/
 
-# planning notes, kept local
+# planning notes and working instructions, kept local
 ROADMAP.md
+CLAUDE.md

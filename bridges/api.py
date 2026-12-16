@@ -7,7 +7,8 @@
 ``fn.remote(...)`` returns the job's return value and raises on failure.
 ``bridges.call(fn, {...})`` returns a :class:`Run` instead, for when the caller
 also wants the run id, the log, or the files the job wrote. ``fn(...)`` still
-runs the body locally, so it can be tested without Docker.
+runs the body locally, so it can be tested without Docker, provided the
+packages it imports are installed here too.
 """
 
 from __future__ import annotations
@@ -287,7 +288,7 @@ def call(fn, arguments: dict | None = None, *, echo: bool = False,
     ``fn`` is a decorated function, a Job, or a ``module:function`` string.
     ``echo`` streams container output to stdout as it arrives, which is worth
     turning on for anything long. ``check`` raises :class:`JobFailed` instead of
-    returning a failed Run -- the same split as subprocess.run's own ``check``.
+    returning a failed Run, as ``check`` does in subprocess.run.
     ``mirror`` copies the finished run to an fsspec URL, in place of the one
     set by configure() or BRIDGES_MIRROR. ``cache`` (experimental) returns an
     earlier successful run with the same inputs instead of starting a container.

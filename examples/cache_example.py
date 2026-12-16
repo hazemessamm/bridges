@@ -1,4 +1,10 @@
-"""A tiny CPU job, useful for checking the platform end to end."""
+"""Caching, shown on a copy of the fasta_stats job.
+
+Run it twice from the repository root. The second run starts no container and
+returns the first run's result:
+
+    python -m examples.cache_example
+"""
 
 import bridges
 
@@ -40,8 +46,7 @@ def fasta_stats(fasta: bridges.File, min_length: int = 0):
         rows.append(f"{seq_id}\t{len(seq)}")
         print(f"[stats] {seq_id}: {len(seq)} residues")
 
-    # Say why a sequence is missing, rather than leaving an empty file to
-    # explain itself.
+    # Report skipped sequences, so a short output file is explained in the log.
     for seq_id, length in skipped:
         print(f"[stats] skipped {seq_id}: {length} residues < min_length={min_length}")
     print(f"[stats] {len(rows)} of {len(sequences)} sequence(s) passed the filter")

@@ -1,7 +1,7 @@
 """Where things live: the runs directory, what to mount, and where to mirror.
 
-Nothing here is a convention imposed on the project: the mounted directory is
-derived from the module being run. Values are read through functions rather
+The mounted directory is derived from the module being run, not from a fixed
+project layout. Values are read through functions rather
 than module constants, so CLI flags parsed after import still apply.
 """
 

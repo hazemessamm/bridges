@@ -1,17 +1,19 @@
 # How it works
 
-The [README](../README.md#how-it-works) has the core idea: your project is
-bind-mounted into the container, never copied into the image. This page covers
-how the mount is chosen and what follows from building images that way.
+As the [README](../README.md#how-it-works) explains, your project is
+bind-mounted into the container instead of being copied into the image. This
+page covers how the mounted directory is chosen and how images are built and
+recorded.
 
 ## Which directory is mounted
 
-Which directory gets mounted is **derived from the function itself** — Bridges
-imports the module and climbs out of the package it lives in, landing on the
-same directory Python resolved the import against. A `src/` layout, a flat
-repo, or a package nested four deep all work without being told anything.
+Bridges derives the directory to mount from the function's module. It imports
+the module and walks up out of its package to the directory Python found the
+import in. A `src/` layout, a flat repo and a deeply nested package all work
+without configuration.
 
-So sibling imports and relative data paths just work, with nothing declared:
+As a result, imports of sibling modules and paths relative to the project root
+work without any setup:
 
 ```python
 from shared.mathy import weighted_mean        # sibling package
@@ -19,14 +21,15 @@ from services.helpers import parse_table      # sibling module
 Path("data/table.csv").read_text()            # relative to the project root
 ```
 
-**Third-party dependencies are the exception.** Your virtualenv is never
-mounted: it was built for your machine, and the container can differ in OS, CPU
-architecture or Python version. So `numpy` belongs in
-`Image(...).pip_install("numpy")` while your own modules arrive by mount.
+Third-party packages are different. Your virtualenv is not mounted, because it
+was built for your machine and the container can have a different OS, CPU
+architecture or Python version. Install packages such as `numpy` in the image
+with `Image(...).pip_install("numpy")`.
 
 ## When the project is wider than the import root
 
-The mount stops at the directory your job imports from. If data lives above it:
+By default only the directory your job imports from is mounted. Suppose the
+data is above it:
 
 ```
 proj/
@@ -34,47 +37,48 @@ proj/
 └── src/pkg/worker.py      ← the job
 ```
 
-Running from `src/` mounts only `src/`, and the job cannot see `datasets/`.
-Two ways out. Run from the wider directory and name the module from there,
-which needs no flags and no `__init__.py` thanks to namespace packages:
+Running from `src/` mounts only `src/`, so the job cannot see `datasets/`.
+There are two fixes. The first is to run from the wider directory and name the
+module from there. This needs no flags, and because of namespace packages it
+needs no `__init__.py` files:
 
 ```bash
 cd proj && bridges run src.pkg.worker:total
 ```
 
-Or mount the wider directory explicitly:
+The second is to mount the wider directory explicitly:
 
 ```bash
 cd proj/src && bridges --mount .. run pkg.worker:total
 ```
 
-`--mount` changes only what is *visible*. The import root is a fact about the
-module, so it stays where it is and goes on `PYTHONPATH` as a path inside the
-mount — here `/app` is `proj/` and `PYTHONPATH` is `/app/src`.
+`--mount` changes only which files the job can see. The import root depends on
+the module, so it does not change; it is added to `PYTHONPATH` as a path inside
+the mount. In this example `/app` is `proj/` and `PYTHONPATH` is `/app/src`.
 
-## Images are content-addressed
+## How images are tagged
 
-An `Image` is a frozen spec whose Dockerfile is a pure function of its fields,
-and whose tag is a hash of that Dockerfile:
+An `Image` is an immutable spec. Its Dockerfile is generated only from its
+fields, and its tag is a hash of that Dockerfile:
 
 ```python
 Image(base="python:3.10-slim").pip_install("torch").tag
 # bridges/img:<sha256[:12]>
 ```
 
-Identical specs produce an identical tag, so building reduces to "does this tag
-exist?" There is no cache to invalidate. The flip side: editing a spec mints a
-new tag rather than replacing the old one, so `docker image prune` is your
-housekeeping.
+Identical specs produce the same tag, so Bridges builds an image only when no
+image with that tag exists yet. Editing a spec creates a new tag rather than
+replacing the old image, so old images stay until you remove them with
+`docker image prune`.
 
-The generated Dockerfile has no `COPY` and no build context — the code arrives
-by mount. It is a dependency bundle, nothing else.
+The generated Dockerfile has no `COPY` instructions and no build context,
+because the code is mounted at run time. The image contains only dependencies.
 
-## Every run records what it ran in
+## What each run records
 
-The flip side of generating a Dockerfile in memory is that it exists nowhere
-afterwards, so a tag alone cannot be rebuilt once its spec has changed. Each run
-therefore writes a `provenance.json` beside its inputs and outputs:
+The Dockerfile is generated in memory and not saved, so once a spec changes,
+the old image cannot be rebuilt from its tag alone. Each run therefore writes a
+`provenance.json` next to its inputs and outputs:
 
 ```
 $ bridges provenance 75f70be30798
@@ -95,12 +99,13 @@ run 75f70be30798  pkg.job:probe
     FROM --platform=linux/amd64 python:3.10-slim
 ```
 
-`call.json` says what was *called*; this says what it was called *against*. The
-dirty paths are listed rather than just flagged, so "the commit does not
-describe this run" can be checked instead of merely feared. Bridges filters its
-own `runs/` directory out of that check, since it writes there itself.
+`call.json` records the function and its arguments; `provenance.json` records
+the environment they ran in. Uncommitted changes are listed by path, not just
+flagged, so you can see which files differed from the commit. Bridges leaves
+its own `runs/` directory out of that list, since it writes there itself.
 
-`run.provenance` gives the same record from Python, and `--json` gives it raw.
+`run.provenance` returns the same record in Python, and
+`bridges provenance --json` prints it as JSON.
 
 ## Running x86 images on an ARM host
 
@@ -108,13 +113,12 @@ own `runs/` directory out of that check, since it writes there itself.
 bridges.Image(base="python:3.10-slim", platform="linux/amd64").pip_install("torch_xla")
 ```
 
-`platform` goes into the `FROM` line, so it is part of the hash: the same spec
-built for two architectures gets two tags, neither shadowing the other. The pin
-is deliberately *not* passed to `docker run` as well — an explicit `--platform`
-there makes docker re-resolve the tag and try to pull it, which fails for a
-locally built image. The image is single-arch, so the runtime emulates it
-regardless; the cost is a cosmetic "does not match the detected host platform"
-warning in the log.
+`platform` goes into the `FROM` line, so it is part of the hash, and the same
+spec built for two architectures gets two separate tags. The platform is not
+passed to `docker run`: with an explicit `--platform`, Docker looks the tag up
+again and tries to pull it, which fails for a locally built image. Docker
+emulates the single-architecture image anyway. The only side effect is a
+harmless "does not match the detected host platform" warning in the log.
 
-Emulated containers are much slower than native ones. This is for running code
-that could not otherwise run on the machine, not for measuring how fast it is.
+Emulated containers are much slower than native ones, so use this to run code
+that would not otherwise run on your machine, not to measure performance.

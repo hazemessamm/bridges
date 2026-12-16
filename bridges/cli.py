@@ -95,7 +95,7 @@ def cmd_build(args) -> None:
 
 
 def cmd_dockerfile(args) -> None:
-    """The Dockerfile a job's image spec generates. It exists nowhere else."""
+    """Print the Dockerfile a job's image spec generates; it is not saved anywhere."""
     print(_load(args.ref).image.dockerfile(), end="")
 
 

@@ -9,7 +9,7 @@
 `cpus` and `memory` take what `docker run --cpus` and `--memory` take, and
 leaving one out means no limit. Limits apply when the container starts, so
 changing one does not rebuild the image. Each run records the limits it had, in
-[`bridges provenance`](how-it-works.md#every-run-records-what-it-ran-in).
+[`bridges provenance`](how-it-works.md#what-each-run-records).
 
 ## GPUs
 
@@ -22,8 +22,8 @@ fails the run instead of waiting.
 
 ## When a job is killed
 
-A job that is killed gets no chance to report anything, so Bridges says why
-instead. The run fails with exit code 137 and an error of `ran out of memory
+A killed job cannot report anything itself, so Bridges records the reason. The
+run fails with exit code 137 and an error of `ran out of memory
 (limit 16g)`, `timed out after 3600s`, or `killed from outside bridges, e.g. by
 docker kill`, which is also what `JobFailed` shows. Docker does not always
 confirm an out-of-memory kill, so with a memory limit set, an unconfirmed kill

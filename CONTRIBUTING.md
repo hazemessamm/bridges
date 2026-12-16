@@ -1,7 +1,6 @@
 # Contributing
 
-[CLAUDE.md](CLAUDE.md) records the invariants -- worth reading before changing
-anything, since breaking one tends to fail confusingly rather than obviously.
+Read the [invariants](#invariants) before changing anything.
 
 ## Running the tests
 
@@ -36,6 +35,51 @@ push to `main` and every pull request.
 Storage and execution are backends: `store.py` is the storage backend,
 `builder.py` and `executor.py` the execution one. The core is the decorator, the
 schema layer, and the `/io` contract between host and container.
+
+## Invariants
+
+The code relies on these rules. Breaking one usually causes a confusing failure
+rather than a clear error.
+
+**Heavy imports go inside the decorated function body.** The host process
+imports job modules to read their signatures and has none of those packages
+installed. A top-level `import torch` makes the module fail to load on the
+host. Imports inside the body run only in the container, where the dependency
+exists.
+
+**`core.py` and `runner.py` use only the standard library.** Both are imported
+inside every container, from the bind mount, with no packages installed beyond
+what the image provides.
+
+**The image tag is a hash of the Dockerfile.** Editing an `Image` spec creates
+a new tag and forces a rebuild. Editing job code needs no rebuild, because the
+code is mounted at run time rather than copied in at build time. This is also
+why the generated Dockerfile must never `COPY` anything.
+
+**`fn(...)` runs the body in this process; `fn.remote(...)` runs it in a
+container.** Never make `__call__` dispatch remotely: `runner.py` executes a
+job by calling `fn(**kwargs)` inside the container, so that container would
+start another one.
+
+**`core.py` must not import `api`, `executor`, `store` or `config` at module
+level.** It is imported inside every container. `fn.remote` therefore imports
+`bridges.api` lazily, and `bridges/__init__.py` exposes the host-side names
+through `__getattr__`.
+
+**The mount root and the import root are separate values.**
+`config.mount_root()` is everything the job must see, and `--mount` widens it.
+`config.import_root()` is the directory the job's own module is imported from,
+and nothing overrides it. The two are equal until `--mount` widens the mount
+root; then PYTHONPATH becomes a path inside the mount. Do not merge them into
+one value.
+
+**`/app` is read-only inside the container.** Scratch work goes to
+`tempfile.mkdtemp()`; files to keep go to `bridges.output_dir()`.
+
+**Return values must be JSON-serializable.** Results are written with
+`json.dumps(..., default=str)`, which turns unsupported types into strings
+instead of failing, so a numpy array comes back as its repr. Return plain types
+and write real data to `output_dir()`.
 
 ## Releasing
 

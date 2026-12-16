@@ -1,6 +1,6 @@
 # Python API
 
-The command line is one front end; the other is an ordinary function call.
+Besides the command line, a job can be run with an ordinary function call.
 
 ## `fn.remote()`
 
@@ -29,14 +29,14 @@ run.outputs     # [PosixPath('runs/12acbd122e57/outputs/cosine_matrix.tsv')]
 run.log         # everything the container printed
 ```
 
-`call` returns a failed `Run` rather than raising, unless given `check=True` --
-the same split as `subprocess.run`. `echo=True` streams container output as it
+`call` returns a failed `Run` instead of raising, unless you pass `check=True`,
+as with `subprocess.run`. `echo=True` streams container output as it
 arrives, which is worth turning on for anything long-running.
 
 ## Looking runs up later
 
-Run state lives on disk, not in the process that produced it, so a run can be
-looked up later -- after a restart, or from somewhere else entirely:
+Run state is stored on disk, not in the process that started the run, so you
+can look a run up later, including after a restart or from another process:
 
 ```python
 bridges.get_run("12acbd122e57")   # a Run, or None
@@ -50,25 +50,27 @@ directory.
 
 ## Running the body locally
 
-**`fn(...)` still runs locally**, in your own process, with no container. That
-is deliberate: inside the container, the runner executes a job by calling
-`fn(**kwargs)`, so if calling dispatched to Docker a container would launch a
-container. It also means you can test a job's body directly. Set `BRIDGES_IO`
-to a writable directory first if the body calls `output_dir()`.
+Calling `fn(...)` without `.remote` runs the body in your own process, with no
+container. This is on purpose: inside the container, the runner executes a job
+by calling `fn(**kwargs)`, so if calling `fn` started a container, that
+container would start another one. It also means you can test a job's body directly, provided the
+packages it imports are installed on your machine; normally they exist only in
+the image. Set `BRIDGES_IO` to a writable directory first if the body calls
+`output_dir()`.
 
-## Composing jobs
+## Chaining jobs
 
-`examples/pipeline.py` is a worked example: it stats each input file, drops the
-ones with nothing usable, and compares only what is left -- three container
-runs with ordinary Python deciding between them.
+In `examples/pipeline.py`, three container runs are chained by ordinary Python
+code: it computes statistics for each input file, drops the files with no
+usable sequences, and compares the rest.
 
 ```bash
 python -m examples.pipeline a.fa b.fa c.fa
 ```
 
-Compose jobs from a script like that, **not from inside a job**. A decorated
-function runs in a container with no docker socket, and `bridges.api` reaches
-for paths that exist only on the host.
+Chain jobs from a script like this one, not from inside a job. A job runs in a
+container that has no Docker socket, and `bridges.api` uses paths that exist
+only on the host.
 
 ## Environment variables
 

@@ -1,10 +1,10 @@
-"""Chaining jobs from a script -- the thing the command line cannot do.
+"""Chain jobs from a script, which the command line cannot do.
 
     python -m examples.pipeline a.fa b.fa c.fa
 
-Each step is an ordinary container run; the decisions between them are ordinary
-Python. This is a driver, not a job: it runs on the host. A job cannot launch
-other jobs from inside its container, which has no docker socket.
+Each step is a container run, and plain Python decides what runs next. This
+file runs on the host. A job cannot start other jobs from inside its
+container, because the container has no Docker socket.
 """
 
 import sys
@@ -20,9 +20,9 @@ def survey(paths, min_length: int = 20, k: int = 3) -> dict:
     usable = []
 
     for path in paths:
-        # The simple form: hand it arguments, get the return value back. A run
-        # that fails raises rather than returning something falsy, so one bad
-        # input does not quietly skew the comparison.
+        # .remote() returns the job's return value. A failed run raises
+        # instead of returning something falsy, so one bad input cannot
+        # quietly skew the comparison.
         try:
             stats = fasta_stats.remote(fasta=path, min_length=min_length)
         except bridges.JobFailed as exc:
@@ -42,8 +42,8 @@ def survey(paths, min_length: int = 20, k: int = 3) -> dict:
         print(f"\n[pipeline] {len(usable)} usable file(s); need two to compare")
         return {"compared": 0, "matrix": None}
 
-    # The complete form, because this step's real output is a file and only the
-    # Run knows where it landed on the host.
+    # bridges.call instead of .remote(), because this step's output is a file
+    # and the Run has its path on the host.
     print(f"\n[pipeline] comparing {len(usable)} file(s) at k={k}")
     run = bridges.call(kmer_profile, {"fastas": usable, "k": k}, check=True)
 

@@ -1,9 +1,8 @@
 """Compare sequences by k-mer composition.
 
-An example job. It exercises the whole parameter surface -- several files, a
-number, a choice and a flag -- so `bridges show examples.kmer_profile:kmer_profile`
-prints one of every input kind. Each one comes from the signature; nothing is
-declared twice.
+An example job that takes one parameter of each kind (several files, a number,
+a choice and a flag), so `bridges show examples.kmer_profile:kmer_profile`
+prints every input kind. All of them are read from the signature.
 """
 
 from typing import Literal
@@ -97,8 +96,8 @@ def kmer_profile(
     for pair in pairs[:10]:
         print(f"[kmer] {pair['similarity']:.4f}  {pair['a']}  {pair['b']}")
 
-    # Files written here land in runs/<id>/outputs/ on the host as the job
-    # writes them -- there is no copy-back step.
+    # Files written here appear in runs/<id>/outputs/ on the host as the job
+    # writes them, with no copy step after the run.
     if write_matrix:
         header = "\t".join(["", *labels])
         rows = [

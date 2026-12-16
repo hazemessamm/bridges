@@ -22,10 +22,10 @@ classifiers = [
     "Topic :: System :: Distributed Computing",
 ]
 
-# Deliberately empty. Everything bridges imports is standard library, so
-# installing it into a project pulls in nothing and cannot conflict with that
-# project's own pins. The container needs no bridges install either -- the
-# package is bind-mounted at run time.
+# Empty on purpose: bridges imports only the standard library, so installing it
+# adds nothing that could conflict with a project's own pins. The container
+# does not need bridges installed either, because the package is bind-mounted
+# at run time.
 dependencies = []
 
 # Mirroring finished runs to object storage (bridges/mirror.py) needs fsspec,

@@ -84,7 +84,7 @@ def _changed_paths(porcelain: str, root: Path) -> list:
 
 
 def describe(job: Job) -> dict:
-    """Everything worth knowing about the environment a job is about to run in."""
+    """The environment a job is about to run in: image, code, commit and versions."""
     image = job.image
     mount_root = config.mount_root(job.ref)
 
@@ -95,7 +95,7 @@ def describe(job: Job) -> dict:
             "tag": image.tag,
             "base": image.base,
             "platform": image.platform,
-            # Exists nowhere else: it is piped to docker build and discarded.
+            # The only saved copy: the build pipes it to docker and discards it.
             "dockerfile": image.dockerfile(),
         },
         "code": {

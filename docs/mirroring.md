@@ -1,9 +1,10 @@
 # Copying runs somewhere else
 
-Runs are written to a local directory, because that is what the container
-writes into. To keep a copy elsewhere -- S3, GCS, Azure, a Hugging Face repo, a
-network drive -- give Bridges an [fsspec](https://filesystem-spec.readthedocs.io)
-URL, and each run is copied there once its container exits:
+Runs are written to a local directory, because the container writes into it
+through a mount. To keep a copy somewhere else, such as S3, GCS, Azure, a
+Hugging Face repo or a network drive, give Bridges an
+[fsspec](https://filesystem-spec.readthedocs.io) URL. Each run is copied there
+after its container exits:
 
 ```bash
 pip install 'pybridges[s3] @ git+https://github.com/hazemessamm/bridges'   # or [gcs], [azure], [hf]
@@ -35,8 +36,9 @@ with bridges.defaults(mirror="hf://datasets/me/ablation-b/runs"):
 `examples/hf_mirror.py` is a runnable version of this, against a Hugging Face
 dataset repo.
 
-The narrowest setting wins: a per-call `mirror`, then a `defaults()` block,
-then `configure()` or `--mirror`, then `BRIDGES_MIRROR`. Per-call settings go
+When several settings apply, the most specific one is used, in this order: a
+per-call `mirror`, a `defaults()` block, `configure()` or `--mirror`, and
+`BRIDGES_MIRROR`. Per-call settings go
 through `fn.options(...)` rather than `fn.remote(...)` because every keyword
 `remote()` takes belongs to the job.
 
@@ -49,5 +51,5 @@ through `fn.options(...)` rather than `fn.remote(...)` because every keyword
   `FSSPEC_S3_ENDPOINT_URL`.
 - A failed copy does not fail the run. It is logged and recorded as
   `mirror_error`, and `bridges mirror <run_id>` retries it.
-- Failed runs are copied too: their log and error are what you want when you
-  are not on the machine they ran on.
+- Failed runs are copied too, so their log and error can be read from another
+  machine.

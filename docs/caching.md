@@ -1,8 +1,8 @@
 # Reusing results (experimental)
 
-Caching is off unless a call asks for it, and how you ask may change. A cached
-call that matches an earlier successful run gets that run back, with the same
-run id, result and outputs, and no container starts:
+Caching is off unless a call turns it on, and the way to turn it on may change.
+When a cached call matches an earlier successful run, it returns that run (the
+same run id, result and outputs) without starting a container:
 
 ```bash
 bridges --cache run mypkg.analysis:summarise --fasta in.fa   # --cache goes before run
@@ -35,5 +35,5 @@ directory is searched, not the mirror. A file is read for its checksum the
 first time and then only when its size or modification time changes, so a
 cached call does not reread the whole project every time.
 
-`python -m examples.cache_example` runs a job with caching on. The second time,
-it returns at once.
+`python -m examples.cache_example` runs a job with caching on. Run it twice:
+the second run returns the first run's result without starting a container.

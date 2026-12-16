@@ -45,7 +45,7 @@ def test_the_record_is_uploaded_last(finished_run, tmp_path, monkeypatch):
     )
     mirror.upload(store.run_dir(finished_run), str(tmp_path / finished_run))
 
-    # Last, and only last: an earlier copy would mark a half-finished upload complete.
+    # run.json goes last: copied earlier, it would mark a half-finished upload complete.
     assert uploaded[-1] == f"{finished_run}/run.json"
     assert f"{finished_run}/run.json" not in uploaded[:-1]
     assert f"{finished_run}/outputs/run.json" in uploaded[:-1]

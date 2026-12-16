@@ -4,8 +4,8 @@ Standard library only. This module is imported both on the host (to read a
 function's signature) and inside job containers (by the runner), so it must
 never grow third-party dependencies.
 
-Job modules follow one rule: heavy imports (torch, transformers, ...) go
-*inside* the function body, not at module top level. The host imports a job
+In job modules, heavy imports (torch, transformers, ...) go inside the
+function body, not at module top level. The host imports a job
 module to read its signature, and it has none of those packages installed.
 """
 
@@ -131,7 +131,7 @@ class Image:
 
     @property
     def tag(self) -> str:
-        """Content-addressed tag: same spec -> same tag -> build happens once."""
+        """A hash of the Dockerfile, so an identical spec is built only once."""
         digest = hashlib.sha256(self.dockerfile().encode()).hexdigest()[:12]
         return f"bridges/img:{digest}"
 
@@ -168,7 +168,7 @@ def _describe(name: str, p: inspect.Parameter) -> dict:
     elif ann in _SCALARS:
         spec["kind"] = _SCALARS[ann]
     else:
-        # Unannotated or exotic: accept JSON so nothing is silently undeliverable.
+        # Unannotated or another type: accept JSON, so any value can still be passed.
         spec["kind"] = "json"
     return spec
 
@@ -183,7 +183,7 @@ def describe_signature(fn) -> list:
         raise TypeError(
             f"{fn.__qualname__}: cannot resolve a parameter annotation ({exc}). "
             "Annotations are evaluated on the host, which has none of the job's "
-            "packages installed -- annotate with a builtin and convert in the body."
+            "packages installed. Annotate with a builtin type and convert in the body."
         ) from None
     return [_describe(n, p) for n, p in sig.parameters.items()]
 

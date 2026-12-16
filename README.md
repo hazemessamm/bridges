@@ -193,5 +193,4 @@ runs it with caching in the same file.
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers running the tests, the code layout
-and cutting a release. [ROADMAP.md](ROADMAP.md) has what is planned, what is
-deliberately not, and why.
+and cutting a release.

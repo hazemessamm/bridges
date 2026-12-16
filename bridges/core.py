@@ -25,11 +25,24 @@ class File:
     """Annotate a parameter with this to pass it a file.
 
     The function receives a ``pathlib.Path`` to the file inside the container.
+
+        @bridges.function(image=image)
+        def count_lines(fasta: bridges.File):
+            return {"lines": len(fasta.read_text().splitlines())}
+
+        count_lines.remote(fasta="in.fa")    # CLI: --fasta in.fa
     """
 
 
 class Files:
-    """Like :class:`File`, but accepts many files; the function gets a list."""
+    """Like :class:`File`, but accepts many files; the function gets a list.
+
+        @bridges.function(image=image)
+        def count_files(fastas: bridges.Files):
+            return {"files": len(fastas)}
+
+        count_files.remote(fastas=["a.fa", "b.fa"])    # CLI: --fastas a.fa,b.fa
+    """
 
 
 def io_root() -> Path:
@@ -41,7 +54,14 @@ def io_root() -> Path:
 
 
 def output_dir() -> Path:
-    """Directory a job writes result files to; contents come back as files."""
+    """Directory a job writes result files to; contents come back as files.
+
+        (bridges.output_dir() / "lengths.tsv").write_text(table)
+
+    On the host they land in the run's ``outputs/`` and are listed by
+    ``run.outputs``. To call ``fn(...)`` locally, outside a container, set
+    BRIDGES_IO to a writable directory first.
+    """
     d = io_root() / "outputs"
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -53,6 +73,13 @@ class Image:
 
     Every builder method returns a new Image, so specs can be shared and
     extended without aliasing surprises.
+
+        image = (
+            bridges.Image(base="python:3.11-slim")
+            .apt_install("git")
+            .pip_install("numpy", "pandas")
+            .env(PYTHONUNBUFFERED="1")
+        )
     """
 
     base: str = "python:3.10-slim"
@@ -64,6 +91,7 @@ class Image:
     env_vars: tuple = ()
 
     def apt_install(self, *pkgs: str) -> "Image":
+        """Install system packages with apt; needs a Debian or Ubuntu base."""
         return self.run(
             "apt-get update && apt-get install -y --no-install-recommends "
             + " ".join(pkgs)
@@ -71,12 +99,18 @@ class Image:
         )
 
     def pip_install(self, *pkgs: str) -> "Image":
+        """Install Python packages with the image's own pip."""
         return self.run("pip install --no-cache-dir " + " ".join(pkgs))
 
     def run(self, *cmds: str) -> "Image":
+        """Add one ``RUN`` step per shell command, in order."""
         return replace(self, steps=self.steps + tuple(f"RUN {c}" for c in cmds))
 
     def env(self, **kwargs: str) -> "Image":
+        """Set environment variables.
+
+        They go before every ``RUN`` step, whatever order the calls come in.
+        """
         return replace(self, env_vars=self.env_vars + tuple(sorted(kwargs.items())))
 
     def dockerfile(self) -> str:
@@ -253,6 +287,14 @@ def function(
         fn.job = job
 
         def options(*, mirror: str | None = None, cache: bool = False) -> Options:
+            """Settings for one call, kept apart from the job's own arguments.
+
+                fn.options(mirror="s3://bucket/runs").remote(epochs=3)
+
+            ``mirror`` copies the finished run to an fsspec URL. ``cache``
+            (experimental) returns an earlier successful run with the same
+            inputs instead of starting a container.
+            """
             return Options(fn, mirror=mirror, cache=cache)
 
         fn.options = options

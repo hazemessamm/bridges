@@ -85,7 +85,16 @@ class Run:
 
 
 class JobFailed(RuntimeError):
-    """Raised by fn.remote() when a run does not succeed."""
+    """Raised by fn.remote(), and by call(check=True), when a run does not succeed.
+
+    Carries the failed :class:`Run`, so its error and log are still at hand:
+
+        try:
+            summarise.remote(fasta="in.fa")
+        except bridges.JobFailed as exc:
+            print(exc.run_id, exc.run.error)
+            print(exc.run.log)
+    """
 
     def __init__(self, run: Run):
         self.run = run
@@ -270,12 +279,18 @@ def call(fn, arguments: dict | None = None, *, echo: bool = False,
          check: bool = False, mirror: str | None = None, cache: bool = False) -> Run:
     """Run a job in its container and return the finished :class:`Run`.
 
+        run = bridges.call(summarise, {"fasta": "in.fa"}, echo=True)
+        run.ok, run.result, run.outputs
+
+    The job's arguments go in one dict, not as keyword arguments, so a job
+    parameter named ``echo`` or ``check`` cannot collide with call's own.
     ``fn`` is a decorated function, a Job, or a ``module:function`` string.
     ``echo`` streams container output to stdout as it arrives, which is worth
     turning on for anything long. ``check`` raises :class:`JobFailed` instead of
     returning a failed Run -- the same split as subprocess.run's own ``check``.
     ``mirror`` copies the finished run to an fsspec URL, in place of the one
-    set by configure() or BRIDGES_MIRROR.
+    set by configure() or BRIDGES_MIRROR. ``cache`` (experimental) returns an
+    earlier successful run with the same inputs instead of starting a container.
     """
     job = _job_of(fn)
     run_id, staged, from_cache = stage(job, arguments or {}, cache=cache)

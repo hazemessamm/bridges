@@ -2,7 +2,6 @@
 
 [CLAUDE.md](CLAUDE.md) records the invariants -- worth reading before changing
 anything, since breaking one tends to fail confusingly rather than obviously.
-[ROADMAP.md](ROADMAP.md) has what is planned, what is deliberately not, and why.
 
 ## Running the tests
 

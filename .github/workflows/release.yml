@@ -5,7 +5,7 @@ name: Release
 #     git tag v0.1.0 && git push origin v0.1.0
 #
 # Uses PyPI's trusted publishing, so there is no API token to store. PyPI has
-# to be told to trust this workflow once; see the README's "Releasing" section.
+# to be told to trust this workflow once; see "Releasing" in CONTRIBUTING.md.
 
 on:
   push:

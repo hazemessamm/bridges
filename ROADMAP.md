@@ -15,12 +15,14 @@ Effort estimates assume the current shape and are honest guesses, not promises.
 | State | one directory per run, `run.json` inside it; optionally mirrored to any fsspec URL |
 | Images | content-addressed on the Dockerfile; no `COPY`, no build context |
 | Code delivery | bind mount, derived from the job's own module location |
-| Tests | pytest, 60 tests; the two that need Docker skip without a daemon |
+| Tests | pytest, 113 tests; the 10 that need Docker skip without a daemon |
 
 Verified working end to end: CLI, the Python API, chained jobs from a script
-(`examples/pipeline.py`), an external project with sibling imports, x86
-emulation on an ARM host, and four concurrent containers driven by a FastAPI
-service using this as a dependency.
+(`examples/pipeline.py`), a job defined in the script that calls it, started
+either as `python -m` or as `python script.py` (`examples/cache_example.py`),
+an external project with sibling imports, x86 emulation on an ARM host, and
+four concurrent containers driven by a FastAPI service using this as a
+dependency.
 
 ## Direction
 
@@ -175,9 +177,11 @@ rather than a manual upload. The distribution name is already set in
 - [x] A workflow that builds and publishes on a version tag, using PyPI's
       trusted publishing. It runs the tests first and refuses a tag that does
       not match `bridges/__version__.py`
-- [x] README install instructions switch to `pip install pybridges`
 - [ ] The first release: add the pending publisher on PyPI and a `pypi`
-      environment on GitHub (README, "Releasing"), then push `v0.1.0`
+      environment on GitHub (CONTRIBUTING.md, "Releasing"), then push `v0.1.0`
+- [ ] README install instructions switch to `pip install pybridges`. Until
+      the first release they install from GitHub, since the PyPI name does
+      not resolve yet
 
 Both workflows are written but have not run on GitHub yet. Locally: the
 package builds, `twine check` passes, the wheel holds only `bridges/`, and
